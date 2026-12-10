@@ -1,0 +1,161 @@
+import http from 'node:http';
+import { pathToFileURL } from 'node:url';
+import { renderHtmlShell } from './data';
+import { renderMockTableList, renderMockTableProfile } from './sites/01-table-multitab';
+import { renderMockModalList } from './sites/02-ul-modal';
+import { renderMockSpaPage } from './sites/03-spa-cards';
+import {
+  renderMockMultilingualList,
+  renderMockMultilingualProfile,
+} from './sites/04-multilingual';
+import {
+  renderMockPostbackDetail,
+  renderMockPostbackList,
+} from './sites/05-postback-newtab';
+import {
+  renderMockAmbiguousDoc,
+  renderMockAmbiguousList,
+} from './sites/06-ambiguous';
+
+function readBody(req: http.IncomingMessage): Promise<string> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+  });
+}
+
+export async function startMockServer(port = 0): Promise<{
+  server: http.Server;
+  baseUrl: string;
+  close: () => Promise<void>;
+}> {
+  const server = http.createServer(async (req, res) => {
+    const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const path = reqUrl.pathname;
+
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+
+    if (path === '/') {
+      res.end(
+        renderHtmlShell(
+          'Mock Medical Directories Index',
+          `
+          <main>
+            <h1>Mock Medical Directories (Proposal 1A Harness)</h1>
+            <ul>
+              <li><a href="/mock-table">Mock 1: Paginated HTML Table + Multi-Tab Detail Pages</a></li>
+              <li><a href="/mock-modal">Mock 2: UL List + In-Page Modals + Icon Contacts</a></li>
+              <li><a href="/mock-spa">Mock 3: Hash-Routed SPA Card Grid + Load More</a></li>
+              <li><a href="/mock-multilingual">Mock 4: Multilingual German &amp; Nordic Diacritics</a></li>
+              <li><a href="/mock-postback">Mock 5: Full-Page Form Postback + JS window.open Tab</a></li>
+              <li><a href="/mock-postback?captchaOnPage=2">Mock 5b: Postback + Simulated CAPTCHA on Page 2</a></li>
+              <li><a href="/mock-ambiguous">Mock 6: Ambiguous Markup (Tier 2 Picker Target)</a></li>
+            </ul>
+          </main>
+          `
+        )
+      );
+      return;
+    }
+
+    if (path === '/mock-table') {
+      const page = Number(reqUrl.searchParams.get('page') ?? '1') || 1;
+      res.end(renderMockTableList(page));
+      return;
+    }
+
+    if (path.startsWith('/mock-table/profile/')) {
+      const id = path.replace('/mock-table/profile/', '');
+      res.end(renderMockTableProfile(id));
+      return;
+    }
+
+    if (path === '/mock-modal') {
+      const page = Number(reqUrl.searchParams.get('page') ?? '1') || 1;
+      res.end(renderMockModalList(page));
+      return;
+    }
+
+    if (path === '/mock-spa') {
+      res.end(renderMockSpaPage());
+      return;
+    }
+
+    if (path === '/mock-multilingual') {
+      const page = Number(reqUrl.searchParams.get('page') ?? '1') || 1;
+      res.end(renderMockMultilingualList(page));
+      return;
+    }
+
+    if (path.startsWith('/mock-multilingual/profile/')) {
+      const id = path.replace('/mock-multilingual/profile/', '');
+      res.end(renderMockMultilingualProfile(id));
+      return;
+    }
+
+    if (path === '/mock-postback') {
+      let page = Number(reqUrl.searchParams.get('page') ?? '1') || 1;
+      if (req.method === 'POST') {
+        const body = await readBody(req);
+        const params = new URLSearchParams(body);
+        page = Number(params.get('page') ?? page) || 1;
+      }
+      const captchaParam = reqUrl.searchParams.get('captchaOnPage');
+      const captchaOnPage = captchaParam ? Number(captchaParam) : undefined;
+      res.end(renderMockPostbackList(page, captchaOnPage));
+      return;
+    }
+
+    if (path.startsWith('/mock-postback/detail/')) {
+      const id = path.replace('/mock-postback/detail/', '');
+      res.end(renderMockPostbackDetail(id));
+      return;
+    }
+
+    if (path === '/mock-ambiguous') {
+      const page = Number(reqUrl.searchParams.get('p') ?? '1') || 1;
+      res.end(renderMockAmbiguousList(page));
+      return;
+    }
+
+    if (path.startsWith('/mock-ambiguous/doc/')) {
+      const id = path.replace('/mock-ambiguous/doc/', '');
+      res.end(renderMockAmbiguousDoc(id));
+      return;
+    }
+
+    res.statusCode = 404;
+    res.end(renderHtmlShell('404', '<main><h1>404 Not Found</h1></main>'));
+  });
+
+  await new Promise<void>((resolve) => {
+    server.listen(port, '127.0.0.1', () => resolve());
+  });
+
+  const addr = server.address();
+  const actualPort = typeof addr === 'object' && addr ? addr.port : port;
+  const baseUrl = `http://127.0.0.1:${actualPort}`;
+
+  return {
+    server,
+    baseUrl,
+    close: () =>
+      new Promise((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+      }),
+  };
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const port = Number(process.env.PORT ?? '4173');
+  startMockServer(port).then(({ baseUrl }) => {
+    console.log(`Mock medical directories running at ${baseUrl}`);
+    console.log(`  1. Table + Multi-Tab : ${baseUrl}/mock-table`);
+    console.log(`  2. UL + Modal        : ${baseUrl}/mock-modal`);
+    console.log(`  3. Hash SPA Cards    : ${baseUrl}/mock-spa`);
+    console.log(`  4. Multilingual      : ${baseUrl}/mock-multilingual`);
+    console.log(`  5. Postback + NewTab : ${baseUrl}/mock-postback`);
+    console.log(`  6. Ambiguous (Tier2) : ${baseUrl}/mock-ambiguous`);
+  });
+}

@@ -1,0 +1,410 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { chromium, expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { startMockServer } from '../mock-server/server';
+
+const EXTENSION_PATH = path.resolve(process.cwd(), '.output/chrome-mv3');
+
+function parseRfc4180Csv(rawWithBom: string): { hasBom: boolean; headers: string[]; rows: Record<string, string>[] } {
+  const hasBom = rawWithBom.startsWith('\uFEFF');
+  const raw = hasBom ? rawWithBom.slice(1) : rawWithBom;
+  const parsed: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (inQuotes) {
+      if (ch === '"' && raw[i + 1] === '"') {
+        cell += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(cell);
+      cell = '';
+    } else if (ch === '\r' && raw[i + 1] === '\n') {
+      row.push(cell);
+      parsed.push(row);
+      row = [];
+      cell = '';
+      i++;
+    } else if (ch === '\n') {
+      row.push(cell);
+      parsed.push(row);
+      row = [];
+      cell = '';
+    } else {
+      cell += ch;
+    }
+  }
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell);
+    parsed.push(row);
+  }
+
+  const headers = parsed[0] ?? [];
+  const rows = parsed.slice(1).map((vals) => {
+    const obj: Record<string, string> = {};
+    headers.forEach((h, idx) => {
+      obj[h] = vals[idx] ?? '';
+    });
+    return obj;
+  });
+  return { hasBom, headers, rows };
+}
+
+async function launchWithExtension(): Promise<{
+  context: BrowserContext;
+  extensionId: string;
+  cleanup: () => Promise<void>;
+}> {
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mde-e2e-'));
+  const context = await chromium.launchPersistentContext(userDataDir, {
+    channel: 'chromium',
+    headless: true,
+    args: [
+      `--disable-extensions-except=${EXTENSION_PATH}`,
+      `--load-extension=${EXTENSION_PATH}`,
+    ],
+  });
+
+  let [sw] = context.serviceWorkers();
+  if (!sw) {
+    sw = await context.waitForEvent('serviceworker', { timeout: 15000 });
+  }
+  const extensionId = new URL(sw.url()).host;
+
+  return {
+    context,
+    extensionId,
+    cleanup: async () => {
+      await context.close();
+      fs.rmSync(userDataDir, { recursive: true, force: true });
+    },
+  };
+}
+
+async function openMockAndPanel(
+  context: BrowserContext,
+  extensionId: string,
+  targetUrl: string
+): Promise<{ mockPage: Page; panelPage: Page }> {
+  const mockPage = await context.newPage();
+  await mockPage.goto(targetUrl, { waitUntil: 'domcontentloaded' });
+  await mockPage.waitForTimeout(300);
+
+  let [sw] = context.serviceWorkers();
+  if (!sw) sw = await context.waitForEvent('serviceworker');
+
+  const tabId = await sw.evaluate(async (url) => {
+    const cr = (globalThis as unknown as {
+      chrome: { tabs: { query: (q: object) => Promise<Array<{ id?: number; url?: string }>> } };
+    }).chrome;
+    const tabs = await cr.tabs.query({});
+    const match = tabs.find((t) => t.url === url);
+    return match?.id ?? null;
+  }, mockPage.url());
+
+  expect(tabId).not.toBeNull();
+
+  const panelPage = await context.newPage();
+  await panelPage.goto(`chrome-extension://${extensionId}/sidepanel.html?tabId=${tabId}`);
+  return { mockPage, panelPage };
+}
+
+async function configureFastDelays(panelPage: Page, maxPages: number): Promise<void> {
+  await panelPage.getByTestId('max-pages-input').fill(String(maxPages));
+  await panelPage.getByTestId('min-delay-input').fill('30');
+  await panelPage.getByTestId('max-delay-input').fill('60');
+}
+
+async function exportAndReadCsv(panelPage: Page) {
+  const [download] = await Promise.all([
+    panelPage.waitForEvent('download'),
+    panelPage.getByTestId('export-csv-btn').click(),
+  ]);
+  const filePath = await download.path();
+  expect(filePath).toBeTruthy();
+  const content = fs.readFileSync(filePath!, 'utf8');
+  return parseRfc4180Csv(content);
+}
+
+let baseUrl = '';
+let closeServer: () => Promise<void>;
+
+test.beforeAll(async () => {
+  const srv = await startMockServer(0);
+  baseUrl = srv.baseUrl;
+  closeServer = srv.close;
+});
+
+test.afterAll(async () => {
+  if (closeServer) await closeServer();
+});
+
+test('Mock 1: Paginated table + background <a href> multi-tab detail + summary merge + Max Pages cap', async () => {
+  const { context, extensionId, cleanup } = await launchWithExtension();
+  try {
+    const { panelPage } = await openMockAndPanel(context, extensionId, `${baseUrl}/mock-table`);
+    await expect(panelPage.getByTestId('detection-badge')).toContainText('Detected 3 results');
+
+    await configureFastDelays(panelPage, 2); // 3 pages exist, cap at 2 -> 6 doctors
+    await panelPage.getByTestId('start-btn').click();
+
+    await expect(panelPage.getByTestId('job-phase')).toContainText('COMPLETED', { timeout: 25000 });
+    await expect(panelPage.getByTestId('stat-extracted')).toHaveText('6');
+
+    const csv = await exportAndReadCsv(panelPage);
+    expect(csv.hasBom).toBe(true);
+    expect(csv.rows).toHaveLength(6);
+
+    const alice = csv.rows.find((r) => r.Name === 'Dr. Alice Chen');
+    expect(alice).toBeDefined();
+    expect(alice!.Specialty).toBe('Cardiology');
+    expect(alice!['Sub-specialty']).toBe('Echocardiography');
+    expect(alice!.Sex).toBe('Female'); // summary-only column merged
+    expect(alice!['Location of medical degree']).toBe('University of Toronto'); // hidden tab 2
+    expect(alice!['Date of medical degree']).toBe('2006');
+    expect(alice!['Date of license']).toBe('2008-07-01'); // lazy-clicked tab 3
+    expect(alice!['Unmapped Fields (JSON)']).toContain('CPSO-10101');
+  } finally {
+    await cleanup();
+  }
+});
+
+test('Mock 2: <ul> directory + in-page modals + icon contacts + fax exclusion', async () => {
+  const { context, extensionId, cleanup } = await launchWithExtension();
+  try {
+    const { panelPage } = await openMockAndPanel(context, extensionId, `${baseUrl}/mock-modal`);
+    await expect(panelPage.getByTestId('detection-badge')).toContainText('Detected 2 results');
+
+    await configureFastDelays(panelPage, 5);
+    await panelPage.getByTestId('start-btn').click();
+
+    await expect(panelPage.getByTestId('job-phase')).toContainText('COMPLETED', { timeout: 25000 });
+    await expect(panelPage.getByTestId('stat-extracted')).toHaveText('4');
+
+    const csv = await exportAndReadCsv(panelPage);
+    expect(csv.rows).toHaveLength(4);
+    const olivia = csv.rows.find((r) => r.Name === 'Dr. Olivia Grant')!;
+    expect(olivia['Phone number']).toBe('416-555-2001');
+    expect(olivia['Phone number']).not.toContain('416-555-2991');
+    expect(olivia['Unmapped Fields (JSON)']).toContain('416-555-2991');
+    expect(olivia.Email).toBe('ogrant@stjoes.ca');
+    expect(olivia['Location of medical degree']).toBe('University of Ottawa');
+    expect(olivia['Date of medical degree']).toBe('2010');
+  } finally {
+    await cleanup();
+  }
+});
+
+test('Mock 3: Hash-routed SPA card grid + spinner + Back to Results + Load More', async () => {
+  const { context, extensionId, cleanup } = await launchWithExtension();
+  try {
+    const { panelPage } = await openMockAndPanel(context, extensionId, `${baseUrl}/mock-spa`);
+    await expect(panelPage.getByTestId('detection-badge')).toContainText('Detected 2 results');
+
+    await configureFastDelays(panelPage, 5);
+    await panelPage.getByTestId('start-btn').click();
+
+    await expect(panelPage.getByTestId('job-phase')).toContainText('COMPLETED', { timeout: 25000 });
+    await expect(panelPage.getByTestId('stat-extracted')).toHaveText('4');
+
+    const csv = await exportAndReadCsv(panelPage);
+    expect(csv.rows).toHaveLength(4);
+    expect(csv.rows.map((r) => r.Name)).toEqual([
+      'Dr. Liam Vance',
+      'Dr. Chloe Bennett',
+      'Dr. Mateo Silva',
+      'Dr. Grace Lin',
+    ]);
+  } finally {
+    await cleanup();
+  }
+});
+
+test('Mock 4: Multilingual German & Nordic directory + diacritics + non-guessing dates', async () => {
+  const { context, extensionId, cleanup } = await launchWithExtension();
+  try {
+    const { panelPage } = await openMockAndPanel(
+      context,
+      extensionId,
+      `${baseUrl}/mock-multilingual`
+    );
+    await expect(panelPage.getByTestId('detection-badge')).toContainText('Detected 2 results');
+
+    await configureFastDelays(panelPage, 5);
+    await panelPage.getByTestId('start-btn').click();
+
+    await expect(panelPage.getByTestId('job-phase')).toContainText('COMPLETED', { timeout: 25000 });
+    await expect(panelPage.getByTestId('stat-extracted')).toHaveText('4');
+
+    const csv = await exportAndReadCsv(panelPage);
+    expect(csv.hasBom).toBe(true);
+    expect(csv.rows).toHaveLength(4);
+
+    const jurgen = csv.rows.find((r) => r.Name === 'Dr. Jürgen Müller')!;
+    expect(jurgen.Specialty).toBe('Kardiologie');
+    expect(jurgen.Sex).toBe('Male');
+    expect(jurgen.DOB).toBe('05/04/2018'); // strictly verbatim ambiguous date
+    expect(jurgen['Date of license']).toBe('2016-04-15'); // unambiguous German named month -> ISO
+
+    const mikko = csv.rows.find((r) => r.Name === 'Dr. Mikko Järvinen')!;
+    expect(mikko.Specialty).toContain('Céline Lefèvre');
+    expect(mikko['Date of license']).toBe('2019-04-15');
+
+    expect(csv.rows.some((r) => r.Name === 'Dr. Mette Sørensen')).toBe(true);
+    expect(csv.rows.some((r) => r.Name === 'Dr. Åsa Åström')).toBe(true);
+  } finally {
+    await cleanup();
+  }
+});
+
+test('Mock 5: Full-page POST postback + JS window.open tabs + CAPTCHA pause & resume', async () => {
+  const { context, extensionId, cleanup } = await launchWithExtension();
+  try {
+    const { mockPage, panelPage } = await openMockAndPanel(
+      context,
+      extensionId,
+      `${baseUrl}/mock-postback?captchaOnPage=2`
+    );
+    await expect(panelPage.getByTestId('detection-badge')).toContainText('Detected 2 results');
+
+    await configureFastDelays(panelPage, 5);
+    await panelPage.getByTestId('start-btn').click();
+
+    // Page 1 extracts via window.open, advances via POST to page 2, then hits CAPTCHA and pauses
+    await expect(panelPage.getByTestId('blocked-banner')).toBeVisible({ timeout: 25000 });
+    await expect(panelPage.getByTestId('stat-extracted')).toHaveText('2');
+
+    // User solves CAPTCHA on mock tab, then clicks Resume in side panel
+    await mockPage.locator('#solve-captcha-btn').click();
+    await panelPage.getByTestId('blocked-resume-btn').click();
+
+    await expect(panelPage.getByTestId('job-phase')).toContainText('COMPLETED', { timeout: 25000 });
+    await expect(panelPage.getByTestId('stat-extracted')).toHaveText('4');
+
+    const csv = await exportAndReadCsv(panelPage);
+    expect(csv.rows).toHaveLength(4);
+    expect(csv.rows.map((r) => r.Name)).toEqual([
+      'Dr. Victor Sterling',
+      'Dr. Amanda Nguyen',
+      'Dr. Samuel Carter',
+      'Dr. Rachel Foster',
+    ]);
+  } finally {
+    await cleanup();
+  }
+});
+
+test('Pause, export partial CSV, and resume cleanly', async () => {
+  const { context, extensionId, cleanup } = await launchWithExtension();
+  try {
+    const { panelPage } = await openMockAndPanel(context, extensionId, `${baseUrl}/mock-table`);
+    await expect(panelPage.getByTestId('detection-badge')).toContainText('Detected 3 results');
+
+    await panelPage.getByTestId('max-pages-input').fill('2');
+    await panelPage.getByTestId('min-delay-input').fill('450');
+    await panelPage.getByTestId('max-delay-input').fill('550');
+    await panelPage.getByTestId('start-btn').click();
+
+    // Wait until at least 1 record is extracted, then pause
+    await expect(panelPage.getByTestId('stat-extracted')).not.toHaveText('0', { timeout: 15000 });
+    await panelPage.getByTestId('pause-btn').click();
+    await expect(panelPage.getByTestId('job-phase')).toContainText('PAUSED_USER');
+
+    const partialCsv = await exportAndReadCsv(panelPage);
+    expect(partialCsv.hasBom).toBe(true);
+    expect(partialCsv.rows.length).toBeGreaterThanOrEqual(1);
+    expect(partialCsv.rows.length).toBeLessThan(6);
+
+    // Resume to completion
+    await panelPage.getByTestId('min-delay-input').fill('30');
+    await panelPage.getByTestId('max-delay-input').fill('60');
+    await panelPage.getByTestId('resume-btn').click();
+
+    await expect(panelPage.getByTestId('job-phase')).toContainText('COMPLETED', { timeout: 25000 });
+    await expect(panelPage.getByTestId('stat-extracted')).toHaveText('6');
+  } finally {
+    await cleanup();
+  }
+});
+
+test('Tier 2 Visual Picker, Site Profile persistence, JSON export, and profile-driven extraction', async () => {
+  const { context, extensionId, cleanup } = await launchWithExtension();
+  try {
+    const { mockPage, panelPage } = await openMockAndPanel(
+      context,
+      extensionId,
+      `${baseUrl}/mock-ambiguous`
+    );
+    await expect(panelPage.getByTestId('detection-badge')).toBeVisible();
+
+    await panelPage.getByTestId('pick-list-btn').click();
+
+    // Wait for Shadow DOM picker panel inside mockPage
+    const pickerHost = mockPage.locator('#mde-picker-host');
+    await expect(pickerHost).toBeAttached();
+
+    // Step 1 & 2: Click 1st and 2nd .x-box items
+    await mockPage.locator('.x-box').nth(0).click();
+    await mockPage.locator('.x-box').nth(1).click();
+
+    // Step 3: Click .x-go trigger inside first item
+    await mockPage.locator('.x-box .x-go').nth(0).click();
+
+    // Step 4: Click .x-fwd Next link
+    await mockPage.locator('.x-fwd').click();
+
+    // Step 5: Click Save Profile button inside Shadow DOM
+    await mockPage.evaluate(() => {
+      const host = document.getElementById('mde-picker-host');
+      const btns = host?.shadowRoot?.querySelectorAll('button') ?? [];
+      for (const b of btns) {
+        if (b.textContent?.includes('Save Profile')) {
+          b.click();
+          break;
+        }
+      }
+    });
+
+    // Switch to Site Profiles tab and verify saved profile + JSON export
+    await panelPage.getByTestId('tab-profiles').click();
+    await expect(panelPage.getByTestId('profiles-list')).toContainText('127.0.0.1');
+
+    const [jsonDownload] = await Promise.all([
+      panelPage.waitForEvent('download'),
+      panelPage.getByTestId('export-profiles-btn').click(),
+    ]);
+    const jsonPath = await jsonDownload.path();
+    const exportedProfiles = JSON.parse(fs.readFileSync(jsonPath!, 'utf8')) as Array<{ itemSelector: string }>;
+    expect(exportedProfiles).toHaveLength(1);
+    expect(exportedProfiles[0].itemSelector).toContain('x-box');
+
+    // Run extraction using the newly created Site Profile
+    await panelPage.getByTestId('tab-records').click();
+    await expect(panelPage.getByTestId('detection-badge')).toContainText('Detected 2 results in Site Profile');
+    await configureFastDelays(panelPage, 5);
+    await panelPage.getByTestId('start-btn').click();
+
+    await expect(panelPage.getByTestId('job-phase')).toContainText('COMPLETED', { timeout: 25000 });
+    await expect(panelPage.getByTestId('stat-extracted')).toHaveText('3');
+
+    const csv = await exportAndReadCsv(panelPage);
+    expect(csv.rows.map((r) => r.Name)).toEqual([
+      'Dr. Helena Vance',
+      'Dr. Jonas Bergstrom',
+      'Dr. Chiara Conti',
+    ]);
+  } finally {
+    await cleanup();
+  }
+});

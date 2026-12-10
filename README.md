@@ -1,0 +1,88 @@
+# Medical Directory Extractor (Proposal 1A)
+
+A generalized, cross-browser (**Chrome & Firefox Manifest V3**) extension that runs on any medical registry or hospital directory search results page after the user manually runs a search, automates visiting each profile to extract full structured details across **12 target regions / 8 languages**, paginates up to a user-specified page limit, and exports an RFC 4180 UTF-8 (with BOM) `.csv` file ready for Phase 2 bulk enrichment.
+
+---
+
+## Scope
+
+- **In Scope (Proposal 1A):** Search-result detection, detail-view automation, multi-page pagination, multilingual field mapping, deduplication, and `.csv` export.
+- **Out of Scope:** Proposal 1B (table-only scraper), Proposal 1C (gov't API scraper), Proposals 2A/3A (bulk email waterfall, LinkedIn SERP enrichment, AI inference).
+- **User Responsibility:** Manually navigate to the target directory, apply active-physician filters, and run the search before clicking **Start Extraction**.
+
+---
+
+## Key Capabilities
+
+1. **Two-Tier Generalized Extraction Engine**
+   - **Tier 1 (Heuristic Auto-Detector):** Automatically recognizes repeating result rows across HTML `<table>` (filtering out `<thead>` and inline footer pager rows), `<ul>`/`<ol>`, `<dl>`, repeating `<div>`/`<article>` card grids, ARIA semantic grids/lists, open Shadow DOM trees, and same-origin `<iframe>`s while ignoring headers, navbars, filter sidebars, and footers.
+   - **Tier 2 (Point-and-Click Picker & Site Profiles):** Interactive visual picker to teach result items, clickable profile triggers, pagination buttons, and optional detail-page root/per-field CSS overrides. Profiles persist by hostname + URL path pattern and support JSON import/export.
+2. **Five Detail View Patterns + Multi-Tab Profiles**
+   - Navigable `<a href>` links → single reusable background tab.
+   - JS-spawned new tabs (`window.open` / `ng-click`) → automatic tab capture & cleanup.
+   - In-page modals, drawers, and accordions → scoped extraction & clean close.
+   - Same-tab SPA hash/history routes → spinner/DOM-settle waits + Back restoration.
+   - Full-page form submissions / postbacks → durable `browser.storage.local` state machine surviving full reloads.
+   - Scans hidden tab panels and safely clicks inner profile tabs matching multilingual education, qualification, registration, license, and contact keywords.
+3. **Multilingual Field Mapping (12 Regions / 8 Languages)**
+   - Extracts: `Name`, `Specialty`, `Sub-specialty`, `Location`, `DOB`, `Sex`, `Email`, `Phone number`, `Date of medical degree`, `Location of medical degree`, `Date of license` + toggleable metadata (`Profile URL`, `Source Page URL`, `Extracted At`, `Unmapped Fields (JSON)`).
+   - Supports English, French, German, Italian, Danish, Norwegian, Swedish, and Finnish labels, separates icon-labeled phone vs. fax numbers (excluding fax from `Phone number`), and normalizes strictly unambiguous dates to ISO `YYYY-MM-DD` / `YYYY` while keeping ambiguous numeric dates verbatim.
+4. **Resilience & Excel-Safe CSV Export**
+   - IndexedDB record storage + `browser.storage.local` job state, randomized jitter throttling, and automatic pause/resume on CAPTCHA, HTTP 403/429, or login redirects.
+   - RFC 4180 CSV with UTF-8 BOM (`\uFEFF`) so diacritics (`é, ü, ö, ä, ß, å, ø, æ`) open cleanly in Excel.
+
+---
+
+## Setup & Commands
+
+```bash
+npm install
+npm run typecheck      # WXT prepare + TypeScript check
+npm run test:unit      # Vitest unit tests (7 suites)
+npm run build          # Production Chrome MV3 bundle -> .output/chrome-mv3
+npm run build:firefox  # Production Firefox MV3 bundle -> .output/firefox-mv3
+npm run mock-server    # Standalone local mock directories at http://127.0.0.1:4173
+npm run test:e2e       # Playwright Chrome MV3 E2E suite across all mock directories
+```
+
+---
+
+## Loading Unpacked in Chrome & Firefox
+
+### Google Chrome (MV3)
+1. Build the Chrome bundle:
+   ```bash
+   npm run build
+   ```
+2. Open `chrome://extensions` and enable **Developer mode** (top-right toggle).
+3. Click **Load unpacked** and select:
+   ```text
+   .output/chrome-mv3
+   ```
+4. Navigate to a medical directory search results page, click the extension toolbar icon to open the **Side Panel**, verify detected items, configure `Max Pages` / delays, and click **Start Extraction**.
+
+### Mozilla Firefox (MV3)
+1. Build the Firefox MV3 bundle:
+   ```bash
+   npm run build:firefox
+   ```
+2. Open `about:debugging#/runtime/this-firefox`.
+3. Click **Load Temporary Add-on...** and select:
+   ```text
+   .output/firefox-mv3/manifest.json
+   ```
+4. Click the extension toolbar icon to open the native Firefox **Sidebar**.
+   - *Note on Firefox MV3 permissions:* In temporary MV3 add-ons, Firefox may require granting site access on first run (`Extensions` icon → grant site permission, or click **Grant Site Access** in the sidebar banner if prompted).
+
+---
+
+## Using the Tier 2 Visual Picker & Site Profiles
+
+1. Click **Teach / Pick List** in the **Page Detection** card if auto-detection misses a custom layout.
+2. Follow the floating on-page wizard:
+   - Click the 1st and 2nd doctor items to generalize a CSS selector (all matching items highlight live).
+   - Click the clickable name/profile trigger inside an item (or choose **Auto-detect inside item**).
+   - Click the **Next** pagination button (or **Skip** for single-page results).
+   - Pick the detail opening mode and click **Save Profile**.
+3. On any profile detail page, click **Pick Detail Fields** to override the detail container or individual target fields.
+4. Manage, edit, import, or export profiles as JSON under the **Site Profiles** tab.
