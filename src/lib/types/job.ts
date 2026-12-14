@@ -8,6 +8,8 @@ export type JobPhase =
   | 'RUNNING_WAIT_DETAIL'
   | 'RUNNING_EXTRACT_DETAIL'
   | 'RUNNING_RETURN_TO_LIST'
+  | 'RUNNING_RESTORE_PAGE'
+  | 'RUNNING_WAIT_RESTORE_PAGE'
   | 'RUNNING_ADVANCE_PAGE'
   | 'RUNNING_WAIT_NEXT_PAGE'
   | 'PAUSED_USER'
@@ -79,6 +81,7 @@ export interface JobState {
   config: JobConfig;
   sourceTabId: number | null;
   sourceOrigin: string;
+  sourceListUrl: string;
   detailTabId: number | null;
   spawnedTabId: number | null;
   activeProfileId: string | null;
@@ -86,7 +89,13 @@ export interface JobState {
   currentPageItemCount: number;
   currentPageItemIndex: number;
   processedItemKeys: string[];
+  completedPageFingerprints: string[];
   lastPageFingerprint: string;
+  targetPageFingerprint: string;
+  targetUiPageNumber: number | null;
+  needsPageRestore: boolean;
+  restoreAttempts: number;
+  remainingOnPageBeforeClick: number;
   pendingItem: PendingItem | null;
   stats: JobStats;
   pauseReason: PauseReason | null;
@@ -101,6 +110,7 @@ export function createInitialJobState(config: JobConfig = { ...DEFAULT_JOB_CONFI
     config: { ...config },
     sourceTabId: null,
     sourceOrigin: '',
+    sourceListUrl: '',
     detailTabId: null,
     spawnedTabId: null,
     activeProfileId: null,
@@ -108,7 +118,13 @@ export function createInitialJobState(config: JobConfig = { ...DEFAULT_JOB_CONFI
     currentPageItemCount: 0,
     currentPageItemIndex: 0,
     processedItemKeys: [],
+    completedPageFingerprints: [],
     lastPageFingerprint: '',
+    targetPageFingerprint: '',
+    targetUiPageNumber: null,
+    needsPageRestore: false,
+    restoreAttempts: 0,
+    remainingOnPageBeforeClick: 0,
     pendingItem: null,
     stats: {
       extracted: 0,

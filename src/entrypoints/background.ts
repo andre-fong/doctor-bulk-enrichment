@@ -30,6 +30,7 @@ import type {
   ContentToBgMessage,
   ExtractedDetailPayload,
   PanelToBgMessage,
+  ReturnToListResult,
   ScanItemsResult,
 } from '../lib/types/messages';
 import type { SiteProfile } from '../lib/types/profile';
@@ -94,22 +95,45 @@ export default defineBackground(() => {
     throw lastError instanceof Error ? lastError : new Error('Content script unreachable');
   }
 
+  interface TabLoadWaiter {
+    wait: () => Promise<boolean>;
+    cancel: () => void;
+    hasStartedNavigation: () => boolean;
+    waitForNavigationStart: (timeoutMs: number) => Promise<boolean>;
+  }
+
   function prepareTabLoadWaiter(
     tabId: number,
-    options: { timeoutMs?: number; requireHttpUrl?: boolean } = {}
-  ): { wait: () => Promise<boolean>; cancel: () => void } {
+    options: { timeoutMs?: number; requireHttpUrl?: boolean; initialUrl?: string } = {}
+  ): TabLoadWaiter {
     const timeoutMs = options.timeoutMs ?? 15000;
     const requireHttpUrl = options.requireHttpUrl ?? false;
+    const initialUrl = options.initialUrl;
+    let startedNavigation = false;
     let completed = false;
     let settled = false;
     let resolveFn: ((ok: boolean) => void) | null = null;
+    let navStartResolvers: Array<(started: boolean) => void> = [];
     let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const markNavStarted = () => {
+      if (startedNavigation) return;
+      startedNavigation = true;
+      const pending = navStartResolvers;
+      navStartResolvers = [];
+      for (const r of pending) r(true);
+    };
 
     const cleanup = () => {
       browser.tabs.onUpdated.removeListener(listener);
       if (timer) {
         clearTimeout(timer);
         timer = null;
+      }
+      if (navStartResolvers.length > 0) {
+        const pending = navStartResolvers;
+        navStartResolvers = [];
+        for (const r of pending) r(startedNavigation);
       }
     };
 
@@ -124,9 +148,20 @@ export default defineBackground(() => {
       }
     };
 
-    const listener = (updatedId: number, info: { status?: string }, tab?: { url?: string }) => {
-      if (updatedId !== tabId || info.status !== 'complete') return;
+    const listener = (
+      updatedId: number,
+      info: { status?: string; url?: string },
+      tab?: { url?: string; status?: string }
+    ) => {
+      if (updatedId !== tabId) return;
+      const urlChanged = Boolean(initialUrl && info.url && info.url !== initialUrl);
+      if (info.status === 'loading' || urlChanged) {
+        markNavStarted();
+      }
+      const isComplete = info.status === 'complete' || (urlChanged && tab?.status === 'complete');
+      if (!isComplete) return;
       if (requireHttpUrl && (!tab?.url || !/^https?:/i.test(tab.url))) return;
+      markNavStarted();
       finish(true);
     };
 
@@ -141,18 +176,21 @@ export default defineBackground(() => {
         return new Promise<boolean>((resolve) => {
           resolveFn = resolve;
           timer = setTimeout(() => finish(false), timeoutMs);
-          // Also inspect current tab in case load already completed before wait() was called
+          // Also inspect current tab in case a cross-URL / bfcache navigation already completed before wait()
           browser.tabs
             .get(tabId)
             .then((t) => {
-              if (
-                settled ||
-                t.status !== 'complete' ||
-                (requireHttpUrl && (!t.url || !/^https?:/i.test(t.url)))
-              ) {
+              if (settled) return;
+              if (t.status === 'loading') {
+                markNavStarted();
                 return;
               }
-              // Only short-circuit if listener already saw completion; otherwise let onUpdated or short poll resolve
+              const urlChanged = Boolean(initialUrl && t.url && t.url !== initialUrl);
+              const urlOk = !requireHttpUrl || Boolean(t.url && /^https?:/i.test(t.url));
+              if (urlChanged && t.status === 'complete' && urlOk) {
+                markNavStarted();
+                finish(true);
+              }
             })
             .catch(() => finish(false));
         });
@@ -160,6 +198,35 @@ export default defineBackground(() => {
       cancel: () => {
         settled = true;
         cleanup();
+      },
+      hasStartedNavigation: () => startedNavigation || settled,
+      waitForNavigationStart: (startTimeoutMs: number) => {
+        if (startedNavigation || settled) return Promise.resolve(true);
+        return new Promise<boolean>((resolve) => {
+          let done = false;
+          const onStart = (started: boolean) => {
+            if (done) return;
+            done = true;
+            clearTimeout(startTimer);
+            resolve(started);
+          };
+          const startTimer = setTimeout(() => {
+            navStartResolvers = navStartResolvers.filter((r) => r !== onStart);
+            onStart(startedNavigation);
+          }, startTimeoutMs);
+          navStartResolvers.push(onStart);
+
+          browser.tabs
+            .get(tabId)
+            .then((t) => {
+              if (done) return;
+              const urlChanged = Boolean(initialUrl && t.url && t.url !== initialUrl);
+              if (t.status === 'loading' || urlChanged) {
+                markNavStarted();
+              }
+            })
+            .catch(() => {});
+        });
       },
     };
   }
@@ -302,6 +369,67 @@ export default defineBackground(() => {
     return { tabId: created.id, waiter };
   }
 
+  async function returnSourceTabToList(
+    state: JobState,
+    sourceTabId: number,
+    detailUrl: string,
+    profile?: SiteProfile
+  ): Promise<void> {
+    state.phase = 'RUNNING_RETURN_TO_LIST';
+    await updateAndBroadcastState(state);
+
+    const returnWaiter = prepareTabLoadWaiter(sourceTabId, {
+      timeoutMs: 15000,
+      requireHttpUrl: true,
+      initialUrl: detailUrl || undefined,
+    });
+    let returnRes: ReturnToListResult | null = null;
+    let portClosed = false;
+    try {
+      returnRes = await sendToTab<ReturnToListResult>(
+        sourceTabId,
+        { type: 'RETURN_TO_LIST', profile },
+        1
+      );
+    } catch {
+      // Port closed on back navigation
+      portClosed = true;
+    }
+
+    if (returnRes?.ok && !returnRes.navigating) {
+      returnWaiter.cancel();
+    } else if (portClosed || returnRes?.navigating || returnWaiter.hasStartedNavigation()) {
+      await returnWaiter.wait();
+    } else {
+      returnWaiter.cancel();
+    }
+
+    // Safety fallback: if still stuck on the detail page URL, invoke browser tab history back once
+    try {
+      const afterTab = await browser.tabs.get(sourceTabId);
+      if (
+        detailUrl &&
+        afterTab.url === detailUrl &&
+        state.sourceListUrl &&
+        detailUrl !== state.sourceListUrl &&
+        typeof browser.tabs.goBack === 'function'
+      ) {
+        const goBackWaiter = prepareTabLoadWaiter(sourceTabId, {
+          timeoutMs: 15000,
+          requireHttpUrl: true,
+          initialUrl: detailUrl,
+        });
+        await browser.tabs.goBack(sourceTabId);
+        await goBackWaiter.wait();
+      }
+    } catch {
+      // ignore if goBack unsupported or tab unavailable
+    }
+
+    state.needsPageRestore = true;
+    state.restoreAttempts = 0;
+  }
+
   async function runLoop(): Promise<void> {
     if (runnerActive) return;
     runnerActive = true;
@@ -338,6 +466,7 @@ export default defineBackground(() => {
             scan = await sendToTab<ScanItemsResult>(state.sourceTabId, {
               type: 'SCAN_RESULT_ITEMS',
               profile,
+              waitForItemsMs: 10000,
             });
           } catch (err) {
             state.phase = 'PAUSED_USER';
@@ -359,6 +488,18 @@ export default defineBackground(() => {
           }
 
           if (scan.items.length === 0) {
+            // If we just returned from a detail page and are still stuck on a non-list URL, try returning once before stopping
+            if (state.needsPageRestore && state.sourceListUrl && state.restoreAttempts === 0) {
+              const curTab = await browser.tabs.get(sourceTabId).catch(() => null);
+              if (curTab?.url && curTab.url !== state.sourceListUrl) {
+                await returnSourceTabToList(state, sourceTabId, curTab.url, profile);
+                state.restoreAttempts = 1;
+                state.phase = 'RUNNING_SCAN_PAGE';
+                await updateAndBroadcastState(state);
+                continue;
+              }
+            }
+
             state.phase = 'COMPLETED';
             state.statusMessage =
               state.stats.extracted > 0
@@ -369,13 +510,71 @@ export default defineBackground(() => {
             break;
           }
 
+          const processedSet = new Set(state.processedItemKeys);
+          const unprocessedItems = scan.items.filter((item) => !processedSet.has(item.fingerprint));
+          const nextItem = unprocessedItems[0];
+
+          const scannedActivePage = scan.activePageNumber ?? null;
+          const isOnExpectedPage =
+            Boolean(
+              state.targetPageFingerprint && scan.pageFingerprint === state.targetPageFingerprint
+            ) ||
+            (state.targetUiPageNumber !== null &&
+              scannedActivePage !== null &&
+              scannedActivePage === state.targetUiPageNumber);
+
+          const isOnEarlierUiPage =
+            state.targetUiPageNumber !== null &&
+            scannedActivePage !== null &&
+            scannedActivePage < state.targetUiPageNumber;
+
+          const isCompletedEarlierPage = state.completedPageFingerprints.includes(
+            scan.pageFingerprint
+          );
+
+          const looksResetAllProcessed =
+            !nextItem &&
+            Boolean(state.targetPageFingerprint) &&
+            scan.pageFingerprint !== state.targetPageFingerprint &&
+            (state.remainingOnPageBeforeClick > 1 || isCompletedEarlierPage || isOnEarlierUiPage);
+
+          const maxRestoreSteps = Math.max(state.currentPage + 3, 10);
+          const needsRestoreNow =
+            state.needsPageRestore &&
+            !isOnExpectedPage &&
+            (isOnEarlierUiPage || isCompletedEarlierPage || looksResetAllProcessed);
+
+          if (needsRestoreNow && state.restoreAttempts < maxRestoreSteps) {
+            state.lastPageFingerprint = scan.pageFingerprint;
+            state.phase = 'RUNNING_RESTORE_PAGE';
+            const displayTarget = state.targetUiPageNumber ?? state.currentPage;
+            state.statusMessage =
+              scannedActivePage !== null
+                ? `Site returned to page ${scannedActivePage}; restoring page ${displayTarget}...`
+                : `Restoring page ${displayTarget}...`;
+            await updateAndBroadcastState(state);
+            continue;
+          }
+
+          state.needsPageRestore = false;
+          state.restoreAttempts = 0;
+          state.sourceListUrl = scan.summary.url || state.sourceListUrl;
           state.currentPageItemCount = scan.items.length;
           state.lastPageFingerprint = scan.pageFingerprint;
-
-          const processedSet = new Set(state.processedItemKeys);
-          const nextItem = scan.items.find((item) => !processedSet.has(item.fingerprint));
+          state.targetPageFingerprint = scan.pageFingerprint;
+          state.targetUiPageNumber = scannedActivePage;
+          state.remainingOnPageBeforeClick = unprocessedItems.length;
 
           if (!nextItem) {
+            if (
+              scan.pageFingerprint &&
+              !state.completedPageFingerprints.includes(scan.pageFingerprint)
+            ) {
+              state.completedPageFingerprints.push(scan.pageFingerprint);
+            }
+            state.targetPageFingerprint = '';
+            state.targetUiPageNumber = null;
+            state.remainingOnPageBeforeClick = 0;
             state.phase = 'RUNNING_ADVANCE_PAGE';
             state.statusMessage = `Page ${state.currentPage} finished. Checking pagination...`;
             await updateAndBroadcastState(state);
@@ -486,9 +685,12 @@ export default defineBackground(() => {
             };
           });
 
+          const sourceTabBeforeClick = await browser.tabs.get(sourceTabId).catch(() => null);
+          const sourceTabUrlBeforeClick = sourceTabBeforeClick?.url;
           const postbackWaiter = prepareTabLoadWaiter(sourceTabId, {
-            timeoutMs: 15000,
+            timeoutMs: 20000,
             requireHttpUrl: true,
+            initialUrl: sourceTabUrlBeforeClick,
           });
           let clickRes: ClickItemResult;
           try {
@@ -518,15 +720,62 @@ export default defineBackground(() => {
               break;
             }
             await saveExtractedOrSkip(state, clickRes.detail);
-            if (clickRes.outcome === 'spa_extracted' && clickRes.returnedToList === false) {
-              await sendToTab(sourceTabId, { type: 'RETURN_TO_LIST', profile });
+            if (clickRes.outcome === 'spa_extracted') {
+              if (clickRes.returnedToList === false) {
+                await returnSourceTabToList(
+                  state,
+                  sourceTabId,
+                  clickRes.detail?.url ?? '',
+                  profile
+                );
+              } else {
+                state.needsPageRestore = true;
+                state.restoreAttempts = 0;
+              }
             }
             state.phase = 'RUNNING_SCAN_PAGE';
             await updateAndBroadcastState(state);
             continue;
           }
 
-          if (clickRes.outcome === 'navigating') {
+          let isSameTabNavigating = clickRes.outcome === 'navigating';
+          let spawnedNewTabId: number | null = null;
+
+          if (!isSameTabNavigating && clickRes.outcome === 'no_inpage_change') {
+            if (postbackWaiter.hasStartedNavigation()) {
+              isSameTabNavigating = true;
+            } else {
+              // Race JS-spawned tab (window.open) against a delayed same-tab navigation starting
+              const raceWinner = await Promise.race([
+                spawnedTabPromise.then((id) => ({ kind: 'tab' as const, id })),
+                postbackWaiter.waitForNavigationStart(3000).then((started) => ({
+                  kind: 'nav' as const,
+                  started,
+                })),
+              ]);
+              if (raceWinner.kind === 'nav' && raceWinner.started) {
+                isSameTabNavigating = true;
+              } else if (raceWinner.kind === 'tab' && raceWinner.id !== null) {
+                spawnedNewTabId = raceWinner.id;
+              } else if (postbackWaiter.hasStartedNavigation()) {
+                isSameTabNavigating = true;
+              } else {
+                spawnedNewTabId = await spawnedTabPromise;
+              }
+            }
+
+            if (!isSameTabNavigating && spawnedNewTabId === null) {
+              const curTab = await browser.tabs.get(sourceTabId).catch(() => null);
+              if (
+                curTab?.status === 'loading' ||
+                (sourceTabUrlBeforeClick && curTab?.url && curTab.url !== sourceTabUrlBeforeClick)
+              ) {
+                isSameTabNavigating = true;
+              }
+            }
+          }
+
+          if (isSameTabNavigating) {
             spawnedCaptureSourceTabId = null;
             await postbackWaiter.wait();
             state = await loadJobState();
@@ -544,68 +793,51 @@ export default defineBackground(() => {
               break;
             }
             await saveExtractedOrSkip(state, detail);
-            state.phase = 'RUNNING_RETURN_TO_LIST';
-            await updateAndBroadcastState(state);
-            const returnWaiter = prepareTabLoadWaiter(sourceTabId, {
-              timeoutMs: 12000,
-              requireHttpUrl: true,
-            });
-            try {
-              await sendToTab(sourceTabId, { type: 'RETURN_TO_LIST', profile }, 1);
-            } catch {
-              // Port closed on back navigation
-            }
-            await returnWaiter.wait();
+            await returnSourceTabToList(state, sourceTabId, detail.url, profile);
             state.phase = 'RUNNING_SCAN_PAGE';
             await updateAndBroadcastState(state);
             continue;
           }
 
           postbackWaiter.cancel();
+          spawnedCaptureSourceTabId = null;
 
-          if (clickRes.outcome === 'no_inpage_change') {
-            // Wait to see if JS-spawned tab (window.open / ng-click) opened!
-            const newTabId = await spawnedTabPromise;
-            spawnedCaptureSourceTabId = null;
+          if (clickRes.outcome === 'no_inpage_change' && spawnedNewTabId !== null) {
+            state.spawnedTabId = spawnedNewTabId;
+            await saveJobState(state);
+            await waitForSpawnedTabReady(spawnedNewTabId, 15000);
 
-            if (newTabId !== null) {
-              state.spawnedTabId = newTabId;
-              await saveJobState(state);
-              await waitForSpawnedTabReady(newTabId, 15000);
+            const spawnedProfile = await getMatchedProfileForTab(spawnedNewTabId);
+            const detail = await sendToTab<ExtractedDetailPayload>(spawnedNewTabId, {
+              type: 'EXTRACT_DETAIL_PAGE',
+              profile: spawnedProfile ?? profile,
+            });
 
-              const spawnedProfile = await getMatchedProfileForTab(newTabId);
-              const detail = await sendToTab<ExtractedDetailPayload>(newTabId, {
-                type: 'EXTRACT_DETAIL_PAGE',
-                profile: spawnedProfile ?? profile,
-              });
-
-              if (detail.blockDetected) {
-                state.phase = 'PAUSED_BLOCKED';
-                state.pauseReason = detail.blockDetected;
-                state.statusMessage = detail.blockDetected.message;
-                await updateAndBroadcastState(state);
-                break;
-              }
-
-              await saveExtractedOrSkip(state, detail);
-              state.spawnedTabId = null;
-              try {
-                await browser.tabs.remove(newTabId);
-              } catch {
-                // ignore
-              }
-              try {
-                await browser.tabs.update(sourceTabId, { active: true });
-              } catch {
-                // ignore
-              }
-              state.phase = 'RUNNING_SCAN_PAGE';
+            if (detail.blockDetected) {
+              state.phase = 'PAUSED_BLOCKED';
+              state.pauseReason = detail.blockDetected;
+              state.statusMessage = detail.blockDetected.message;
               await updateAndBroadcastState(state);
-              continue;
+              break;
             }
+
+            await saveExtractedOrSkip(state, detail);
+            state.spawnedTabId = null;
+            try {
+              await browser.tabs.remove(spawnedNewTabId);
+            } catch {
+              // ignore
+            }
+            try {
+              await browser.tabs.update(sourceTabId, { active: true });
+            } catch {
+              // ignore
+            }
+            state.phase = 'RUNNING_SCAN_PAGE';
+            await updateAndBroadcastState(state);
+            continue;
           }
 
-          spawnedCaptureSourceTabId = null;
           // Fallback: save summary row if valid Name exists, else record skip
           await saveExtractedOrSkip(state, undefined);
           state.phase = 'RUNNING_SCAN_PAGE';
@@ -629,9 +861,90 @@ export default defineBackground(() => {
               break;
             }
             await saveExtractedOrSkip(state, detail);
-            await sendToTab(state.sourceTabId, { type: 'RETURN_TO_LIST', profile });
-            await waitForTabComplete(state.sourceTabId, 12000);
+            await returnSourceTabToList(state, state.sourceTabId, detail.url, profile);
+          } else {
+            state.needsPageRestore = true;
+            state.restoreAttempts = 0;
           }
+          state.phase = 'RUNNING_SCAN_PAGE';
+          await updateAndBroadcastState(state);
+          continue;
+        }
+
+        if (state.phase === 'RUNNING_RESTORE_PAGE') {
+          const okDelay = await sleepWithJitter(
+            Math.min(state.config.minDelayMs, 200),
+            Math.min(state.config.maxDelayMs, 400),
+            () => abortSignal
+          );
+          state = await loadJobState();
+          if (!okDelay || !isRunningPhase(state.phase)) break;
+
+          state.restoreAttempts += 1;
+          state.phase = 'RUNNING_WAIT_RESTORE_PAGE';
+          const displayTarget = state.targetUiPageNumber ?? state.currentPage;
+          state.statusMessage = `Restoring page ${displayTarget} (attempt ${state.restoreAttempts})...`;
+          await updateAndBroadcastState(state);
+
+          const tabBeforeRestore = await browser.tabs.get(sourceTabId).catch(() => null);
+          const restoreWaiter = prepareTabLoadWaiter(sourceTabId, {
+            timeoutMs: 15000,
+            requireHttpUrl: true,
+            initialUrl: tabBeforeRestore?.url,
+          });
+          let navRes: AdvancePaginationResult;
+          try {
+            navRes = await sendToTab<AdvancePaginationResult>(
+              sourceTabId,
+              {
+                type: 'NAVIGATE_TO_PAGE',
+                profile,
+                targetPageNumber: state.targetUiPageNumber,
+                previousFingerprint: state.lastPageFingerprint,
+              },
+              1
+            );
+          } catch {
+            navRes = { outcome: 'navigating' };
+          }
+
+          if (
+            navRes.outcome === 'navigating' ||
+            (navRes.outcome === 'no_change' && restoreWaiter.hasStartedNavigation())
+          ) {
+            await restoreWaiter.wait();
+            state = await loadJobState();
+            if (abortSignal || !isRunningPhase(state.phase)) break;
+            state.phase = 'RUNNING_SCAN_PAGE';
+            await updateAndBroadcastState(state);
+            continue;
+          }
+          restoreWaiter.cancel();
+
+          if (navRes.outcome === 'advanced') {
+            state.phase = 'RUNNING_SCAN_PAGE';
+            await updateAndBroadcastState(state);
+            continue;
+          }
+
+          if (navRes.outcome === 'no_control') {
+            state.needsPageRestore = false;
+            state.restoreAttempts = 0;
+            state.phase = 'RUNNING_SCAN_PAGE';
+            await updateAndBroadcastState(state);
+            continue;
+          }
+
+          // no_change or error: brief pause and re-scan so slow async results or a retry can succeed
+          await new Promise((r) => setTimeout(r, 400));
+          state.phase = 'RUNNING_SCAN_PAGE';
+          await updateAndBroadcastState(state);
+          continue;
+        }
+
+        if (state.phase === 'RUNNING_WAIT_RESTORE_PAGE') {
+          // Recovery if SW slept while a postback page restoration reloaded
+          await waitForTabComplete(state.sourceTabId, 12000);
           state.phase = 'RUNNING_SCAN_PAGE';
           await updateAndBroadcastState(state);
           continue;
@@ -662,9 +975,11 @@ export default defineBackground(() => {
           state.statusMessage = `Advancing from page ${state.currentPage} to page ${state.currentPage + 1}...`;
           await updateAndBroadcastState(state);
 
+          const tabBeforeNext = await browser.tabs.get(sourceTabId).catch(() => null);
           const nextPageWaiter = prepareTabLoadWaiter(sourceTabId, {
             timeoutMs: 15000,
             requireHttpUrl: true,
+            initialUrl: tabBeforeNext?.url,
           });
           let adv: AdvancePaginationResult;
           try {
@@ -681,11 +996,18 @@ export default defineBackground(() => {
             adv = { outcome: 'navigating' };
           }
 
-          if (adv.outcome === 'navigating') {
+          if (
+            adv.outcome === 'navigating' ||
+            (adv.outcome === 'no_change' && nextPageWaiter.hasStartedNavigation())
+          ) {
             await nextPageWaiter.wait();
             state = await loadJobState();
             if (abortSignal || !isRunningPhase(state.phase)) break;
             state.currentPage += 1;
+            state.needsPageRestore = false;
+            state.restoreAttempts = 0;
+            state.targetPageFingerprint = '';
+            state.targetUiPageNumber = null;
             state.phase = 'RUNNING_SCAN_PAGE';
             await updateAndBroadcastState(state);
             continue;
@@ -694,6 +1016,10 @@ export default defineBackground(() => {
 
           if (adv.outcome === 'advanced') {
             state.currentPage += 1;
+            state.needsPageRestore = false;
+            state.restoreAttempts = 0;
+            state.targetPageFingerprint = '';
+            state.targetUiPageNumber = null;
             state.phase = 'RUNNING_SCAN_PAGE';
             await updateAndBroadcastState(state);
             continue;
@@ -714,6 +1040,10 @@ export default defineBackground(() => {
           // Recovery if SW slept while postback pagination reloaded
           await waitForTabComplete(state.sourceTabId, 12000);
           state.currentPage += 1;
+          state.needsPageRestore = false;
+          state.restoreAttempts = 0;
+          state.targetPageFingerprint = '';
+          state.targetUiPageNumber = null;
           state.phase = 'RUNNING_SCAN_PAGE';
           await updateAndBroadcastState(state);
           continue;
@@ -750,6 +1080,7 @@ export default defineBackground(() => {
       state.sourceTabId === tabId &&
       (state.phase === 'RUNNING_WAIT_DETAIL' ||
         state.phase === 'RUNNING_RETURN_TO_LIST' ||
+        state.phase === 'RUNNING_WAIT_RESTORE_PAGE' ||
         state.phase === 'RUNNING_WAIT_NEXT_PAGE')
     ) {
       void runLoop();
@@ -932,6 +1263,10 @@ export default defineBackground(() => {
             }
             state.pauseReason = null;
             state.pendingItem = null;
+            state.needsPageRestore = false;
+            state.restoreAttempts = 0;
+            state.targetPageFingerprint = '';
+            state.targetUiPageNumber = null;
             state.phase = 'RUNNING_SCAN_PAGE';
             state.statusMessage = 'Resuming extraction...';
             await updateAndBroadcastState(state);

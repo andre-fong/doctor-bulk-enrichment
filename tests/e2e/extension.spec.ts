@@ -408,3 +408,86 @@ test('Tier 2 Visual Picker, Site Profile persistence, JSON export, and profile-d
     await cleanup();
   }
 });
+
+test('Mock 7a: CPSO-style same-tab JS links + reset-to-page-1 on back + async spinner + slow detail click across 5 pages', async () => {
+  test.setTimeout(60000);
+  const { context, extensionId, cleanup } = await launchWithExtension();
+  try {
+    const { mockPage, panelPage } = await openMockAndPanel(
+      context,
+      extensionId,
+      `${baseUrl}/mock-cpso`
+    );
+    // Wait for initial async spinner to finish rendering Page 1
+    await expect(mockPage.locator('#physicianTable tbody tr')).toHaveCount(2, { timeout: 10000 });
+    await panelPage.reload();
+    await expect(panelPage.getByTestId('detection-badge')).toContainText('Detected 2 results', {
+      timeout: 10000,
+    });
+
+    await configureFastDelays(panelPage, 5);
+    await panelPage.getByTestId('start-btn').click();
+
+    await expect(panelPage.getByTestId('job-phase')).toContainText('COMPLETED', { timeout: 50000 });
+    await expect(panelPage.getByTestId('stat-extracted')).toHaveText('10');
+
+    const csv = await exportAndReadCsv(panelPage);
+    expect(csv.rows).toHaveLength(10);
+    expect(csv.rows.map((r) => r.Name)).toEqual([
+      'Dr. Clara Henderson',
+      'Dr. Benjamin Patel',
+      'Dr. Christie Lee',
+      'Dr. David Okafor',
+      'Dr. Evelyn Park',
+      'Dr. Farid Haddad',
+      'Dr. Hannah Brooks',
+      'Dr. Isaac Tremblay',
+      'Dr. Julia Morales',
+      'Dr. Kevin Singh',
+    ]);
+
+    const christie = csv.rows.find((r) => r.Name === 'Dr. Christie Lee')!;
+    expect(christie.Specialty).toBe('Neurology');
+    expect(christie.Email).toBe('clee@sunnybrook.example.ca');
+    expect(christie['Location of medical degree']).toBe("Queen's University");
+    expect(christie['Date of license']).toBe('2012-07-01');
+  } finally {
+    await cleanup();
+  }
+});
+
+test('Mock 7b: Reset-to-page-1 without numeric page links restores via Next stepping without inflating page count', async () => {
+  test.setTimeout(60000);
+  const { context, extensionId, cleanup } = await launchWithExtension();
+  try {
+    const { mockPage, panelPage } = await openMockAndPanel(
+      context,
+      extensionId,
+      `${baseUrl}/mock-cpso?noNumeric=1&pages=3&loadDelayMs=500&pageDelayMs=300`
+    );
+    await expect(mockPage.locator('#physicianTable tbody tr')).toHaveCount(2, { timeout: 10000 });
+    await panelPage.reload();
+    await expect(panelPage.getByTestId('detection-badge')).toContainText('Detected 2 results', {
+      timeout: 10000,
+    });
+
+    await configureFastDelays(panelPage, 3);
+    await panelPage.getByTestId('start-btn').click();
+
+    await expect(panelPage.getByTestId('job-phase')).toContainText('COMPLETED', { timeout: 45000 });
+    await expect(panelPage.getByTestId('stat-extracted')).toHaveText('6');
+
+    const csv = await exportAndReadCsv(panelPage);
+    expect(csv.rows).toHaveLength(6);
+    expect(csv.rows.map((r) => r.Name)).toEqual([
+      'Dr. Clara Henderson',
+      'Dr. Benjamin Patel',
+      'Dr. Christie Lee',
+      'Dr. David Okafor',
+      'Dr. Evelyn Park',
+      'Dr. Farid Haddad',
+    ]);
+  } finally {
+    await cleanup();
+  }
+});

@@ -5,12 +5,15 @@ const SPINNER_SELECTORS = [
   '.cg-busy-backdrop',
   '.cg-busy',
   '.spinner-border',
+  '.spinner-grow',
+  '.dataTables_processing',
   '.loading-overlay',
+  '.loading-spinner',
   '[aria-busy="true"]',
   '[data-loading="true"]',
 ].join(', ');
 
-function hasVisibleSpinner(doc: Document): boolean {
+export function hasVisibleSpinner(doc: Document): boolean {
   const spinners = doc.querySelectorAll(SPINNER_SELECTORS);
   for (const sp of spinners) {
     if (isElementVisible(sp)) return true;

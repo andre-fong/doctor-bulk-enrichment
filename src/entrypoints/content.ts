@@ -2,8 +2,12 @@ import { defineContentScript } from 'wxt/sandbox';
 import { browser } from 'wxt/browser';
 import { computeItemFingerprint, computePageFingerprint } from '../lib/dom/fingerprint';
 import { closeOverlay, findNewlyOpenedOverlay, snapshotOpenOverlays } from '../lib/dom/modal-detector';
-import { detectPaginationControl } from '../lib/dom/pagination-detector';
-import { waitForCondition, waitForDomStability } from '../lib/dom/stability';
+import {
+  detectCurrentPageNumber,
+  detectPaginationControl,
+  findPageNumberControl,
+} from '../lib/dom/pagination-detector';
+import { hasVisibleSpinner, waitForCondition, waitForDomStability } from '../lib/dom/stability';
 import { detectSearchResults } from '../lib/dom/structure-detector';
 import { extractCleanText, isElementVisible } from '../lib/dom/traverse';
 import { findItemTrigger } from '../lib/dom/trigger-detector';
@@ -19,12 +23,13 @@ import type {
   AdvancePaginationResult,
   BgToContentMessage,
   ClickItemResult,
+  ReturnToListResult,
   ScanItemsResult,
 } from '../lib/types/messages';
 import type { SiteProfile } from '../lib/types/profile';
 
 const BACK_CONTROL_RE =
-  /^(back|back\s+to\s+(results|search|list|directory)|return\s+to\s+(results|search|list)|zurück|retour|indietro|tilbake|tillbaka|takaisin)$/i;
+  /^(back|back\s+to\s+(search\s+results|results|search|list|directory)|return\s+to\s+(search\s+results|results|search|list|directory)|zurück|retour|indietro|tilbake|tillbaka|takaisin)$/i;
 
 function safeClick(el: Element): void {
   if (typeof (el as HTMLElement).scrollIntoView === 'function') {
@@ -55,7 +60,14 @@ function findBackButton(doc: Document): Element | null {
 async function performReturnToList(
   beforeUrl: string,
   profile?: SiteProfile
-): Promise<boolean> {
+): Promise<ReturnToListResult> {
+  let unloading = false;
+  const onUnload = () => {
+    unloading = true;
+  };
+  window.addEventListener('beforeunload', onUnload, { once: true });
+  window.addEventListener('pagehide', onUnload, { once: true });
+
   const backBtn = findBackButton(document);
   if (backBtn) {
     safeClick(backBtn);
@@ -63,14 +75,25 @@ async function performReturnToList(
     window.history.back();
   }
 
-  const restored = await waitForCondition(
-    () => detectSearchResults(document, profile).items.length > 0,
+  const settled = await waitForCondition(
+    () =>
+      unloading ||
+      (!hasVisibleSpinner(document) && detectSearchResults(document, profile).items.length > 0),
     { intervalMs: 100, timeoutMs: 7000 }
   );
-  if (restored) {
-    await waitForDomStability(document, { quietMs: 250, timeoutMs: 4000 });
+
+  window.removeEventListener('beforeunload', onUnload);
+  window.removeEventListener('pagehide', onUnload);
+
+  if (unloading) {
+    return { ok: false, navigating: true };
   }
-  return restored;
+
+  if (settled) {
+    await waitForDomStability(document, { quietMs: 250, timeoutMs: 4000 });
+    return { ok: true, navigating: false };
+  }
+  return { ok: false, navigating: false };
 }
 
 function buildDetectionSummary(profile?: SiteProfile): {
@@ -140,9 +163,110 @@ function buildScanResult(profile?: SiteProfile): ScanItemsResult {
   return {
     summary,
     pageFingerprint,
+    activePageNumber: detectCurrentPageNumber(document, profile),
     items,
     blockDetected: summary.blockDetected,
   };
+}
+
+async function waitAndBuildScanResult(
+  profile?: SiteProfile,
+  waitForItemsMs = 0
+): Promise<ScanItemsResult> {
+  if (waitForItemsMs > 0) {
+    const start = Date.now();
+    const remaining = () => Math.max(0, waitForItemsMs - (Date.now() - start));
+
+    // If a loading spinner is active right now, wait for it to finish and the DOM to settle
+    if (hasVisibleSpinner(document) && remaining() > 0) {
+      await waitForDomStability(document, {
+        quietMs: 280,
+        timeoutMs: Math.min(remaining(), 8000),
+      });
+    }
+
+    // If results haven't rendered yet (e.g., async fetch / DataTables init after back-navigation),
+    // wait up to waitForItemsMs for either items or a block state to appear.
+    const initialBlocked = detectBlockState(document, window.location.href);
+    const initialCount = initialBlocked ? 0 : detectSearchResults(document, profile).items.length;
+    if (!initialBlocked && (initialCount === 0 || hasVisibleSpinner(document)) && remaining() > 0) {
+      const appeared = await waitForCondition(
+        () =>
+          Boolean(detectBlockState(document, window.location.href)) ||
+          (!hasVisibleSpinner(document) && detectSearchResults(document, profile).items.length > 0),
+        { intervalMs: 120, timeoutMs: remaining() }
+      );
+      if (appeared && !detectBlockState(document, window.location.href)) {
+        // Give incremental row rendering a brief moment to settle
+        await waitForDomStability(document, {
+          quietMs: 250,
+          timeoutMs: Math.min(Math.max(remaining(), 1000), 3500),
+        });
+      }
+    }
+  }
+
+  return buildScanResult(profile);
+}
+
+async function runPaginationTransition(
+  previousFingerprint: string,
+  kind: string,
+  profile: SiteProfile | undefined,
+  triggerAction: () => void
+): Promise<AdvancePaginationResult> {
+  let unloading = false;
+  const onUnload = () => {
+    unloading = true;
+  };
+  window.addEventListener('beforeunload', onUnload, { once: true });
+  window.addEventListener('pagehide', onUnload, { once: true });
+
+  triggerAction();
+
+  const deadline = Date.now() + 15000;
+  try {
+    while (Date.now() < deadline) {
+      if (unloading) {
+        return { outcome: 'navigating', kind };
+      }
+
+      const remainingMs = Math.max(250, deadline - Date.now());
+      await waitForDomStability(document, {
+        quietMs: 280,
+        timeoutMs: Math.min(2500, remainingMs),
+      });
+
+      if (unloading) {
+        return { outcome: 'navigating', kind };
+      }
+
+      if (hasVisibleSpinner(document)) {
+        await new Promise((r) => setTimeout(r, 150));
+        continue;
+      }
+
+      const detection = detectSearchResults(document, profile);
+      const baseUrl = window.location.href;
+      const triggerHrefs = detection.items.map(
+        (item) => findItemTrigger(item, baseUrl, profile)?.profileUrl
+      );
+      const newFp = computePageFingerprint(detection.items, triggerHrefs);
+      if (detection.items.length > 0 && newFp !== previousFingerprint) {
+        return {
+          outcome: 'advanced',
+          kind,
+          newPageFingerprint: newFp,
+        };
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    }
+
+    return { outcome: 'no_change', kind };
+  } finally {
+    window.removeEventListener('beforeunload', onUnload);
+    window.removeEventListener('pagehide', onUnload);
+  }
 }
 
 export default defineContentScript({
@@ -205,7 +329,7 @@ export default defineContentScript({
         }
 
         case 'SCAN_RESULT_ITEMS': {
-          return Promise.resolve(buildScanResult(message.profile));
+          return waitAndBuildScanResult(message.profile, message.waitForItemsMs ?? 0);
         }
 
         case 'CLICK_RESULT_ITEM': {
@@ -237,18 +361,25 @@ export default defineContentScript({
               unloading = true;
             };
             window.addEventListener('beforeunload', onUnload, { once: true });
+            window.addEventListener('pagehide', onUnload, { once: true });
+
+            const cleanupUnload = () => {
+              window.removeEventListener('beforeunload', onUnload);
+              window.removeEventListener('pagehide', onUnload);
+            };
 
             safeClick(trigger.element);
 
-            const deadline = Date.now() + 900;
+            const deadline = Date.now() + 1500;
             while (Date.now() < deadline) {
               if (unloading) {
+                cleanupUnload();
                 return { outcome: 'navigating' };
               }
 
               const opened = findNewlyOpenedOverlay(document, beforeOverlays, trigger.element);
               if (opened) {
-                window.removeEventListener('beforeunload', onUnload);
+                cleanupUnload();
                 await waitForDomStability(document, {
                   quietMs: 250,
                   timeoutMs: 4000,
@@ -272,7 +403,7 @@ export default defineContentScript({
                   detectSearchResults(document, message.profile).items.length === 0);
 
               if (urlChanged || itemsDisappeared) {
-                window.removeEventListener('beforeunload', onUnload);
+                cleanupUnload();
                 await waitForDomStability(document, { quietMs: 320, timeoutMs: 7000 });
                 const blockDetected = detectBlockState(document, window.location.href);
                 if (blockDetected) {
@@ -296,14 +427,14 @@ export default defineContentScript({
                   undefined,
                   message.profile
                 );
-                const returnedToList = await performReturnToList(beforeUrl, message.profile);
-                return { outcome: 'spa_extracted', detail, returnedToList };
+                const ret = await performReturnToList(beforeUrl, message.profile);
+                return { outcome: 'spa_extracted', detail, returnedToList: ret.ok };
               }
 
               await new Promise((r) => setTimeout(r, 60));
             }
 
-            window.removeEventListener('beforeunload', onUnload);
+            cleanupUnload();
             return { outcome: 'no_inpage_change' };
           })();
         }
@@ -328,7 +459,7 @@ export default defineContentScript({
         }
 
         case 'RETURN_TO_LIST': {
-          return performReturnToList('', message.profile).then((ok) => ({ ok }));
+          return performReturnToList('', message.profile);
         }
 
         case 'ADVANCE_PAGINATION': {
@@ -343,40 +474,62 @@ export default defineContentScript({
               return { outcome: 'navigating', kind: candidate.kind };
             }
 
-            let unloading = false;
-            const onUnload = () => {
-              unloading = true;
-            };
-            window.addEventListener('beforeunload', onUnload, { once: true });
+            return runPaginationTransition(
+              message.previousFingerprint,
+              candidate.kind,
+              message.profile,
+              () => safeClick(candidate.element)
+            );
+          })();
+        }
 
-            safeClick(candidate.element);
-
-            const deadline = Date.now() + 7000;
-            while (Date.now() < deadline) {
-              if (unloading) {
-                return { outcome: 'navigating', kind: candidate.kind };
-              }
-
-              await waitForDomStability(document, { quietMs: 280, timeoutMs: 2500 });
-              const detection = detectSearchResults(document, message.profile);
-              const baseUrl = window.location.href;
-              const triggerHrefs = detection.items.map(
-                (item) => findItemTrigger(item, baseUrl, message.profile)?.profileUrl
+        case 'NAVIGATE_TO_PAGE': {
+          return (async (): Promise<AdvancePaginationResult> => {
+            if (message.targetPageNumber !== null) {
+              const jump = findPageNumberControl(
+                document,
+                message.targetPageNumber,
+                message.profile
               );
-              const newFp = computePageFingerprint(detection.items, triggerHrefs);
-              if (detection.items.length > 0 && newFp !== message.previousFingerprint) {
-                window.removeEventListener('beforeunload', onUnload);
-                return {
-                  outcome: 'advanced',
-                  kind: candidate.kind,
-                  newPageFingerprint: newFp,
-                };
+              if (jump) {
+                const res = await runPaginationTransition(
+                  message.previousFingerprint,
+                  jump.kind,
+                  message.profile,
+                  () => {
+                    if (jump.kind === 'select-option' && jump.optionValue !== undefined) {
+                      const selectEl = jump.element as HTMLSelectElement;
+                      selectEl.value = jump.optionValue;
+                      selectEl.dispatchEvent(new Event('input', { bubbles: true }));
+                      selectEl.dispatchEvent(new Event('change', { bubbles: true }));
+                    } else {
+                      safeClick(jump.element);
+                    }
+                  }
+                );
+                if (res.outcome === 'advanced' || res.outcome === 'navigating') {
+                  return res;
+                }
               }
-              await new Promise((r) => setTimeout(r, 120));
             }
 
-            window.removeEventListener('beforeunload', onUnload);
-            return { outcome: 'no_change', kind: candidate.kind };
+            // Fallback: advance one page via Next / Load More control
+            const candidate = detectPaginationControl(document, message.profile);
+            if (!candidate) {
+              return { outcome: 'no_control' };
+            }
+
+            if (candidate.kind === 'rel-next' && candidate.element.tagName === 'LINK' && candidate.href) {
+              window.location.href = new URL(candidate.href, window.location.href).href;
+              return { outcome: 'navigating', kind: candidate.kind };
+            }
+
+            return runPaginationTransition(
+              message.previousFingerprint,
+              candidate.kind,
+              message.profile,
+              () => safeClick(candidate.element)
+            );
           })();
         }
 

@@ -44,6 +44,9 @@ export async function loadJobState(): Promise<JobState> {
       ...(stored.stats ?? {}),
     },
     processedItemKeys: Array.isArray(stored.processedItemKeys) ? stored.processedItemKeys : [],
+    completedPageFingerprints: Array.isArray(stored.completedPageFingerprints)
+      ? stored.completedPageFingerprints
+      : [],
   };
 }
 

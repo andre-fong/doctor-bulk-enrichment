@@ -9,6 +9,22 @@ export interface PaginationCandidate {
   href?: string;
 }
 
+export interface PageJumpControl {
+  element: Element;
+  kind: 'numeric-link' | 'select-option';
+  targetPage: number;
+  exact: boolean;
+  optionValue?: string;
+  href?: string;
+}
+
+const PAGER_CONTAINER_SELECTOR =
+  '.pagination, .pager, .pages, .nav-links, .dataTables_paginate, .custom-pagination-container, [class*="paginat" i], [id*="paginat" i], [aria-label*="paginat" i], .resultsNav';
+
+const PAGE_SELECT_OPTION_RE = /^(?:page\s+)?(\d{1,4})(?:\s+of\s+\d+)?$/i;
+const PAGE_STATUS_TEXT_RE =
+  /\b(?:page\s+(\d{1,4})\s+of\s+\d{1,4}|showing\s+(\d{1,4})\s+of\s+\d{1,4}\s+pages?)\b/i;
+
 const MULTILINGUAL_NEXT_RE =
   /^(next(\s+page)?|suivant(e)?|page\s+suivante|weiter|nächste(\s+seite)?|successiv[oa]|avanti|prossim[oa]|pagina\s+successiva|næste(\s+side)?|neste(\s+side)?|nästa(\s+sida)?|seuraava(\s+sivu)?)$/i;
 
@@ -93,22 +109,223 @@ function isInPaginationContext(el: Element): boolean {
   return false;
 }
 
-function detectActivePageNumber(doc: Document, scope: ParentNode): number | null {
-  const activeEl = scope.querySelector(
-    '[aria-current="page"], .active, .current, .is-active, strong, span.current'
+function isActivePageElement(el: Element): boolean {
+  if (el.getAttribute('aria-current')?.toLowerCase() === 'page') return true;
+  const cls = typeof el.className === 'string' ? el.className : '';
+  if (/\b(active|current|is-active)\b/i.test(cls)) return true;
+  const parent = el.parentElement;
+  if (parent && parent.tagName === 'LI') {
+    const pCls = typeof parent.className === 'string' ? parent.className : '';
+    if (/\b(active|current|is-active)\b/i.test(pCls)) return true;
+  }
+  return false;
+}
+
+function detectActivePageNumberInScope(scope: ParentNode): number | null {
+  const activeEls = scope.querySelectorAll(
+    '[aria-current="page"], .active, .current, .is-active, .paginate_button.current, strong, span.current'
   );
-  if (activeEl) {
+  for (const activeEl of activeEls) {
+    if (!isElementVisible(activeEl)) continue;
     const txt = extractCleanText(activeEl);
     if (/^\d{1,4}$/.test(txt)) return Number(txt);
   }
+
+  const selects = scope.querySelectorAll('select');
+  for (const sel of selects) {
+    if (!isElementVisible(sel)) continue;
+    const selectEl = sel as HTMLSelectElement;
+    const options = Array.from(selectEl.querySelectorAll('option')) as HTMLOptionElement[];
+    const selectedOpt =
+      (selectEl.selectedIndex >= 0 ? selectEl.options?.[selectEl.selectedIndex] : undefined) ??
+      options.find((opt) => opt.selected || opt.hasAttribute('selected')) ??
+      options.find((opt) => opt.value === selectEl.value) ??
+      options[0];
+    if (selectedOpt) {
+      const optText = (selectedOpt.textContent ?? '').trim();
+      const m = PAGE_SELECT_OPTION_RE.exec(optText);
+      if (m) return Number(m[1]);
+    }
+  }
+
+  return null;
+}
+
+function detectActivePageNumber(doc: Document, scope: ParentNode): number | null {
+  const inScope = detectActivePageNumberInScope(scope);
+  if (inScope !== null) return inScope;
+
+  if (scope instanceof Element) {
+    const scopeText = extractCleanText(scope);
+    const m = PAGE_STATUS_TEXT_RE.exec(scopeText);
+    if (m) {
+      const parsed = Number(m[1] ?? m[2]);
+      if (Number.isFinite(parsed) && parsed >= 1) return parsed;
+    }
+  }
+
   try {
     const url = new URL(doc.location?.href || '');
-    const p = url.searchParams.get('paged') || url.searchParams.get('page') || url.searchParams.get('p');
+    const p =
+      url.searchParams.get('paged') ||
+      url.searchParams.get('page') ||
+      url.searchParams.get('p') ||
+      url.searchParams.get('pageNumber') ||
+      url.searchParams.get('pageNum');
     if (p && /^\d{1,4}$/.test(p)) return Number(p);
   } catch {
     // ignore
   }
   return null;
+}
+
+function collectVisiblePagerContainers(doc: Document, profile?: SiteProfile): Element[] {
+  const roots = getRootDocumentsAndShadows(doc);
+  const containers: Element[] = [];
+  const seen = new Set<Element>();
+
+  const addContainer = (el: Element | null | undefined) => {
+    if (!el || seen.has(el) || !isElementVisible(el)) return;
+    seen.add(el);
+    containers.push(el);
+  };
+
+  // If a site profile defines nextSelector, prefer the pagination container enclosing it
+  if (profile?.enabled && profile.nextSelector?.trim()) {
+    const profileNextMatches = queryAllDeep(doc, profile.nextSelector.trim());
+    for (const nextEl of profileNextMatches) {
+      if (!isElementVisible(nextEl)) continue;
+      const closestPager = nextEl.closest(PAGER_CONTAINER_SELECTOR) ?? nextEl.parentElement;
+      addContainer(closestPager);
+    }
+  }
+
+  for (const root of roots) {
+    const found = Array.from(root.querySelectorAll(PAGER_CONTAINER_SELECTOR));
+    for (const container of found) {
+      addContainer(container);
+    }
+  }
+
+  return containers;
+}
+
+export function detectCurrentPageNumber(doc: Document, profile?: SiteProfile): number | null {
+  const containers = collectVisiblePagerContainers(doc, profile);
+  for (const container of containers) {
+    const active = detectActivePageNumberInScope(container);
+    if (active !== null) return active;
+  }
+
+  // Fallback: "Page X of Y" or "Showing X of Y pages" inside visible pager/info elements
+  const roots = getRootDocumentsAndShadows(doc);
+  for (const container of containers) {
+    const m = PAGE_STATUS_TEXT_RE.exec(extractCleanText(container));
+    if (m) {
+      const parsed = Number(m[1] ?? m[2]);
+      if (Number.isFinite(parsed) && parsed >= 1) return parsed;
+    }
+  }
+  for (const root of roots) {
+    const infoEls = root.querySelectorAll(
+      '.dataTables_info, [class*="page-info" i], [class*="results-count" i], [id*="pageInfo" i], [class*="showing" i]'
+    );
+    for (const el of infoEls) {
+      if (!isElementVisible(el)) continue;
+      const m = PAGE_STATUS_TEXT_RE.exec(extractCleanText(el));
+      if (m) {
+        const parsed = Number(m[1] ?? m[2]);
+        if (Number.isFinite(parsed) && parsed >= 1) return parsed;
+      }
+    }
+  }
+
+  // Fallback: URL query param
+  try {
+    const url = new URL(doc.location?.href || '');
+    const p =
+      url.searchParams.get('paged') ||
+      url.searchParams.get('page') ||
+      url.searchParams.get('p') ||
+      url.searchParams.get('pageNumber') ||
+      url.searchParams.get('pageNum');
+    if (p && /^\d{1,4}$/.test(p)) return Number(p);
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export function findPageNumberControl(
+  doc: Document,
+  targetPage: number,
+  profile?: SiteProfile
+): PageJumpControl | null {
+  if (!Number.isInteger(targetPage) || targetPage < 1) return null;
+
+  const containers = collectVisiblePagerContainers(doc, profile);
+  const currentActive = detectCurrentPageNumber(doc, profile);
+  let bestLeap: PageJumpControl | null = null;
+
+  for (const container of containers) {
+    const controls = Array.from(container.querySelectorAll('a, button, [role="button"]'));
+    for (const el of controls) {
+      if (!isElementVisible(el) || isControlDisabled(el) || isActivePageElement(el)) continue;
+      const txt = extractCleanText(el);
+      if (!/^\d{1,4}$/.test(txt)) continue;
+      const pageNum = Number(txt);
+      const href = el.tagName === 'A' ? el.getAttribute('href') ?? undefined : undefined;
+
+      if (pageNum === targetPage) {
+        return {
+          element: el,
+          kind: 'numeric-link',
+          targetPage,
+          exact: true,
+          href,
+        };
+      }
+
+      if (
+        pageNum < targetPage &&
+        (currentActive === null || pageNum > currentActive) &&
+        (!bestLeap || pageNum > bestLeap.targetPage)
+      ) {
+        bestLeap = {
+          element: el,
+          kind: 'numeric-link',
+          targetPage: pageNum,
+          exact: false,
+          href,
+        };
+      }
+    }
+
+    const selects = Array.from(container.querySelectorAll('select'));
+    for (const sel of selects) {
+      if (!isElementVisible(sel) || isControlDisabled(sel)) continue;
+      const selectEl = sel as HTMLSelectElement;
+      const options = Array.from(selectEl.querySelectorAll('option')) as HTMLOptionElement[];
+      for (const opt of options) {
+        const optText = (opt.textContent ?? '').trim();
+        const m = PAGE_SELECT_OPTION_RE.exec(optText);
+        if (!m) continue;
+        const pageNum = Number(m[1]);
+        const isSelected = opt.selected || opt.hasAttribute('selected');
+        if (pageNum === targetPage && !isSelected) {
+          return {
+            element: selectEl,
+            kind: 'select-option',
+            targetPage,
+            exact: true,
+            optionValue: opt.getAttribute('value') ?? opt.value,
+          };
+        }
+      }
+    }
+  }
+
+  return bestLeap;
 }
 
 export function detectPaginationControl(

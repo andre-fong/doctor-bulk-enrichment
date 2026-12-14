@@ -16,6 +16,10 @@ import {
   renderMockAmbiguousDoc,
   renderMockAmbiguousList,
 } from './sites/06-ambiguous';
+import {
+  renderMockCpsoDetail,
+  renderMockCpsoList,
+} from './sites/07-cpso-reset';
 
 function readBody(req: http.IncomingMessage): Promise<string> {
   return new Promise((resolve) => {
@@ -122,6 +126,33 @@ export async function startMockServer(port = 0): Promise<{
     if (path.startsWith('/mock-ambiguous/doc/')) {
       const id = path.replace('/mock-ambiguous/doc/', '');
       res.end(renderMockAmbiguousDoc(id));
+      return;
+    }
+
+    if (path === '/mock-cpso') {
+      res.setHeader('Cache-Control', 'no-store');
+      const noNumeric = reqUrl.searchParams.get('noNumeric') === '1';
+      const totalPages = Number(reqUrl.searchParams.get('pages') ?? '5') || 5;
+      const loadDelayMs = Number(reqUrl.searchParams.get('loadDelayMs') ?? '700');
+      const pageDelayMs = Number(reqUrl.searchParams.get('pageDelayMs') ?? '450');
+      res.end(
+        renderMockCpsoList({
+          noNumeric,
+          totalPages,
+          loadDelayMs: Number.isFinite(loadDelayMs) ? loadDelayMs : 700,
+          pageDelayMs: Number.isFinite(pageDelayMs) ? pageDelayMs : 450,
+        })
+      );
+      return;
+    }
+
+    if (path.startsWith('/mock-cpso/detail/')) {
+      const id = path.replace('/mock-cpso/detail/', '');
+      const slowMs = Number(reqUrl.searchParams.get('slowMs') ?? '0');
+      if (slowMs > 0) {
+        await new Promise((r) => setTimeout(r, slowMs));
+      }
+      res.end(renderMockCpsoDetail(id));
       return;
     }
 
