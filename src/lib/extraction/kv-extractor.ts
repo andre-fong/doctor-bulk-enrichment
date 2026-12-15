@@ -1,8 +1,131 @@
 import { extractCleanText, isElementVisible } from '../dom/traverse';
 import type { KvPair } from '../types/messages';
-import { isFaxLabel, normalizeLabel } from './synonyms';
+import { isFaxLabel, mapLabelToCoreField, normalizeLabel } from './synonyms';
 
 const VALUE_SEPARATOR_SKIP_RE = /^(sep|separator|divider|icon)$/i;
+const GENERIC_TRIGGER_RE =
+  /^(?:view|see|show|open|read|more|details?|profile|view\s+profile|view\s+details|full\s+profile|more\s+info(?:rmation)?|learn\s+more|select|click\s+here|voir(?:\s+le)?\s+profil|d[ée]tails|profil\s+ansehen|mehr\s+infos?|dettagli|vedi\s+profilo|vis\s+profil|se\s+profil|n[äa]yt[äa]\s+profiili)$/i;
+const META_NOISE_CLASS_RE =
+  /\b(badge|tag|pill|status|subtitle|sub-title|specialty|specialties|department|position|title|role|credentials?|location|address|meta|phone|email|cpso|license|distance|rating|accepting|new-patients|hidden|sr-only|visually-hidden)\b/i;
+const PRIMARY_LINE_BLOCK_TAGS = new Set([
+  'DIV',
+  'P',
+  'BR',
+  'LI',
+  'UL',
+  'OL',
+  'TR',
+  'TD',
+  'TH',
+  'SECTION',
+  'ARTICLE',
+  'HEADER',
+  'FOOTER',
+  'H1',
+  'H2',
+  'H3',
+  'H4',
+  'H5',
+  'H6',
+  'HR',
+  'DL',
+  'DT',
+  'DD',
+  'TABLE',
+  'BLOCKQUOTE',
+]);
+const SKIP_INLINE_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG']);
+
+/**
+ * Extracts only the primary first line/heading of text from an element without flattening
+ * sibling block elements, line breaks, or nested metadata/specialty badges.
+ */
+export function extractPrimaryLineText(root: Element): string {
+  const parts: string[] = [];
+  const doc = root.ownerDocument;
+  const view = doc?.defaultView;
+  let done = false;
+
+  const isElemHidden = (elem: Element): boolean => {
+    if (elem.hasAttribute('hidden')) return true;
+    const inline = elem.getAttribute('style') ?? '';
+    if (/\bdisplay\s*:\s*none\b/i.test(inline) || /\bvisibility\s*:\s*hidden\b/i.test(inline)) {
+      return true;
+    }
+    if (view && typeof view.getComputedStyle === 'function') {
+      const st = view.getComputedStyle(elem);
+      if (st.display === 'none' || st.visibility === 'hidden') return true;
+    }
+    return false;
+  };
+
+  const walk = (node: Node) => {
+    if (done) return;
+
+    if (node.nodeType === 3 /* TEXT_NODE */) {
+      const raw = node.nodeValue ?? '';
+      const lines = raw.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        const piece = lines[i].replace(/\s+/g, ' ').trim();
+        if (piece) {
+          parts.push(piece);
+        }
+        if (i < lines.length - 1 && parts.length > 0) {
+          done = true;
+          return;
+        }
+      }
+      return;
+    }
+
+    if (node.nodeType !== 1 /* ELEMENT_NODE */) return;
+    const elem = node as Element;
+    const tag = elem.tagName.toUpperCase();
+    if (SKIP_INLINE_TAGS.has(tag)) return;
+
+    if (elem !== root) {
+      if (isElemHidden(elem)) return;
+      const cls = typeof elem.className === 'string' ? elem.className : '';
+      if (cls && META_NOISE_CLASS_RE.test(cls)) return;
+      if (tag === 'BR') {
+        if (parts.length > 0) done = true;
+        return;
+      }
+      if (PRIMARY_LINE_BLOCK_TAGS.has(tag) && parts.length > 0) {
+        done = true;
+        return;
+      }
+    }
+
+    if (elem.shadowRoot) {
+      for (const child of elem.shadowRoot.childNodes) {
+        walk(child);
+        if (done) return;
+      }
+    }
+    for (const child of elem.childNodes) {
+      walk(child);
+      if (done) return;
+    }
+
+    if (elem !== root && PRIMARY_LINE_BLOCK_TAGS.has(tag) && parts.length > 0) {
+      done = true;
+    }
+  };
+
+  walk(root);
+  return parts.join(' ').replace(/\s+/g, ' ').trim();
+}
+
+function isPlausibleSummaryName(text: string): boolean {
+  const t = text.trim();
+  if (t.length < 2 || t.length > 80) return false;
+  if (GENERIC_TRIGGER_RE.test(t)) return false;
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(t)) return false;
+  if (/^https?:\/\//i.test(t)) return false;
+  if (/^[+\d\s().-]{7,}$/.test(t)) return false;
+  return true;
+}
 
 function extractMultiOrSingleValue(el: Element, includeHidden: boolean): string {
   // Check for explicit discrete value items (like unityhealth span.terms > span.term or ul > li)
@@ -272,7 +395,8 @@ export function extractKeyValuePairs(
 
 export function extractSummaryRowData(
   item: Element,
-  tableHeaders: string[]
+  tableHeaders: string[],
+  triggerElement?: Element | null
 ): { pairs: KvPair[]; headingName: string } {
   const pairs: KvPair[] = [];
 
@@ -286,8 +410,16 @@ export function extractSummaryRowData(
     );
     for (let i = 0; i < Math.min(cells.length, tableHeaders.length); i++) {
       const header = tableHeaders[i].trim();
-      const val = extractCleanText(cells[i]);
-      if (header && val) {
+      if (!header) continue;
+      let val = '';
+      if (mapLabelToCoreField(header) === 'Name') {
+        const inner = cells[i].querySelector('a, h1, h2, h3, h4, strong, .name, [class*="name" i]');
+        const tight = inner ? extractPrimaryLineText(inner) : extractPrimaryLineText(cells[i]);
+        val = isPlausibleSummaryName(tight) ? tight : extractCleanText(cells[i]);
+      } else {
+        val = extractCleanText(cells[i]);
+      }
+      if (val) {
         pairs.push({ label: header, value: val, source: 'summary' });
       }
     }
@@ -299,15 +431,57 @@ export function extractSummaryRowData(
     pairs.push({ ...p, source: 'summary' });
   }
 
-  // Fallback heading / primary name in summary item
-  const nameCand =
-    item.querySelector('h1, h2, h3, h4, .name, .physician-name, [class*="name" i], td:first-child a, a') ??
-    item;
-  let headingName = extractCleanText(nameCand);
-  // Trim trailing "(Preferred Name)" or multi-line metadata if accidentally captured
-  if (headingName.length > 85) {
-    const firstLine = item.querySelector('a, strong, h2, h3, h4, span.name');
-    if (firstLine) headingName = extractCleanText(firstLine);
+  // Resolve concise primary name in summary item without absorbing role/specialty noise
+  let headingName = '';
+  if (triggerElement && (triggerElement === item || item.contains(triggerElement))) {
+    const narrow = triggerElement.querySelector(
+      'h1, h2, h3, h4, .physician-name, .doctor-name, .provider-name, .name, strong'
+    );
+    const trigCandidate = narrow
+      ? extractPrimaryLineText(narrow)
+      : extractPrimaryLineText(triggerElement);
+    if (isPlausibleSummaryName(trigCandidate)) {
+      headingName = trigCandidate;
+    }
+  }
+
+  if (!headingName) {
+    const summaryNameSelectors = [
+      'h1 a',
+      'h2 a',
+      'h3 a',
+      'h4 a',
+      'h1',
+      'h2',
+      'h3',
+      'h4',
+      '.physician-name',
+      '.doctor-name',
+      '.provider-name',
+      '.name a',
+      '.name',
+      '[class*="physician-name" i]',
+      '[class*="doctor-name" i]',
+      'td:first-child a',
+      'td:first-child strong',
+      'a',
+      'strong',
+    ];
+    for (const sel of summaryNameSelectors) {
+      for (const cand of item.querySelectorAll(sel)) {
+        const text = extractPrimaryLineText(cand);
+        if (isPlausibleSummaryName(text)) {
+          headingName = text;
+          break;
+        }
+      }
+      if (headingName) break;
+    }
+  }
+
+  if (!headingName) {
+    const line = extractPrimaryLineText(item);
+    headingName = isPlausibleSummaryName(line) ? line : extractCleanText(item).slice(0, 80);
   }
 
   return { pairs, headingName };

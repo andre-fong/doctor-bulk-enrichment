@@ -5,6 +5,7 @@ import { closeOverlay, findNewlyOpenedOverlay, snapshotOpenOverlays } from '../l
 import {
   detectCurrentPageNumber,
   detectPaginationControl,
+  detectTotalPages,
   findPageNumberControl,
 } from '../lib/dom/pagination-detector';
 import { hasVisibleSpinner, waitForCondition, waitForDomStability } from '../lib/dom/stability';
@@ -104,6 +105,14 @@ function buildDetectionSummary(profile?: SiteProfile): {
   const blockDetected = detectBlockState(document, window.location.href);
   const detection = detectSearchResults(document, profile);
   const pagination = detectPaginationControl(document, profile);
+  const currentPageHint = detectCurrentPageNumber(document, profile);
+  const totalInfo = detectTotalPages(
+    document,
+    detection.items.length,
+    pagination !== null,
+    currentPageHint,
+    profile
+  );
 
   return {
     detection,
@@ -118,6 +127,9 @@ function buildDetectionSummary(profile?: SiteProfile): {
       matchedProfileId: detection.usedProfile ? profile?.id : undefined,
       matchedProfileName: detection.usedProfile ? profile?.name : undefined,
       confidence: detection.confidence,
+      detectedTotalPages: totalInfo.totalPages ?? undefined,
+      detectedTotalItems: totalInfo.totalItems ?? undefined,
+      totalPagesIsExact: totalInfo.totalPages !== null ? totalInfo.isExact : undefined,
       blockDetected: blockDetected ?? undefined,
     },
   };
@@ -133,7 +145,11 @@ function buildScanResult(profile?: SiteProfile): ScanItemsResult {
   const items: PendingItem[] = detection.items.map((item, idx) => {
     const trigger = triggers[idx];
     const fp = computeItemFingerprint(item, trigger?.profileUrl);
-    const { pairs, headingName } = extractSummaryRowData(item, detection.tableHeaders);
+    const { pairs, headingName } = extractSummaryRowData(
+      item,
+      detection.tableHeaders,
+      trigger?.element
+    );
     const itemText = extractCleanText(item);
     const mapped = mapKvPairsToFields({
       pairs,

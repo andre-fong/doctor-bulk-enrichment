@@ -52,6 +52,9 @@ export interface PageDetectionSummary {
   matchedProfileId?: string;
   matchedProfileName?: string;
   confidence: number;
+  detectedTotalPages?: number;
+  detectedTotalItems?: number;
+  totalPagesIsExact?: boolean;
   blockDetected?: PauseReason;
 }
 
@@ -88,6 +91,13 @@ export interface JobState {
   currentPage: number;
   currentPageItemCount: number;
   currentPageItemIndex: number;
+  currentPageCompletedCount: number;
+  currentPageHasNext: boolean;
+  completedPagesItemTotal: number;
+  baselineItemsPerPage: number | null;
+  detectedTotalPages: number | null;
+  detectedTotalItems: number | null;
+  totalPagesIsExact: boolean;
   processedItemKeys: string[];
   completedPageFingerprints: string[];
   lastPageFingerprint: string;
@@ -117,6 +127,13 @@ export function createInitialJobState(config: JobConfig = { ...DEFAULT_JOB_CONFI
     currentPage: 0,
     currentPageItemCount: 0,
     currentPageItemIndex: 0,
+    currentPageCompletedCount: 0,
+    currentPageHasNext: false,
+    completedPagesItemTotal: 0,
+    baselineItemsPerPage: null,
+    detectedTotalPages: null,
+    detectedTotalItems: null,
+    totalPagesIsExact: false,
     processedItemKeys: [],
     completedPageFingerprints: [],
     lastPageFingerprint: '',

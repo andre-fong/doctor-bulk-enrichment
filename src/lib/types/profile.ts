@@ -19,6 +19,7 @@ export interface SiteProfile {
   itemSelector: string;
   triggerSelector?: string;
   nextSelector?: string;
+  totalPagesSelector?: string;
   detailMode: DetailMode;
   detailRootSelector?: string;
   fieldOverrides: DetailFieldOverrides;

@@ -2,9 +2,263 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --color-light-background: #F4F8F6;
+  --color-light-surface: #F7FAF7;
+  --color-light-on-surface: #181C1B;
+  --font-body: "Instrument Sans", sans-serif;
+}
+
 html,
 body,
 #root {
-  height: 100%;
+  min-height: 100%;
   margin: 0;
+}
+
+@layer base {
+  body {
+    background-color: var(--color-light-background);
+    background-image:
+      radial-gradient(640px circle at 18% 12%, rgba(7, 100, 83, 0.08), transparent 62%),
+      radial-gradient(560px circle at 84% 88%, rgba(29, 111, 226, 0.09), transparent 60%);
+    background-attachment: fixed;
+    color: var(--color-light-on-surface);
+    font-family: var(--font-body);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}
+
+/* Extension sidepanel atmospheric surface */
+.extension-shell {
+  background:
+    radial-gradient(240px circle at 8% 4%, rgba(136, 213, 192, 0.2), transparent 65%),
+    radial-gradient(220px circle at 95% 92%, rgba(59, 147, 247, 0.14), transparent 65%),
+    var(--color-light-surface);
+}
+
+/* AI-powered rainbow outline on Start button hover */
+@keyframes rainbowSpin {
+  from {
+    transform: translate(-50%, -50%) rotate(0deg);
+  }
+  to {
+    transform: translate(-50%, -50%) rotate(360deg);
+  }
+}
+
+.rainbow-border-ring {
+  position: relative;
+  border-radius: 9999px;
+  padding: 0;
+  isolation: isolate;
+}
+
+.rainbow-border-ring::before {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 9999px;
+  background: conic-gradient(
+    from 0deg,
+    #10b981,
+    #06b6d4,
+    #3b82f6,
+    #8b5cf6,
+    #ec4899,
+    #f97316,
+    #eab308,
+    #10b981
+  );
+  filter: blur(11px);
+  opacity: 0;
+  transform: scale(0.95);
+  transition: opacity 260ms ease-out, transform 260ms ease-out;
+  z-index: -2;
+  pointer-events: none;
+}
+
+.rainbow-border-ring:hover::before,
+.rainbow-border-ring:focus-within::before,
+.rainbow-border-ring[data-hovered="true"]::before {
+  opacity: 0.5;
+  transform: scale(1.01);
+}
+
+.rainbow-spinner {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 460px;
+  height: 460px;
+  background: conic-gradient(
+    from 0deg,
+    #10b981 0deg,
+    #06b6d4 52deg,
+    #3b82f6 105deg,
+    #8b5cf6 160deg,
+    #ec4899 215deg,
+    #f97316 270deg,
+    #eab308 320deg,
+    #10b981 360deg
+  );
+  animation: rainbowSpin 3.2s linear infinite;
+  opacity: 0;
+  transition: opacity 220ms ease-out;
+  pointer-events: none;
+}
+
+.rainbow-border-ring:hover .rainbow-spinner,
+.rainbow-border-ring:focus-within .rainbow-spinner,
+.rainbow-border-ring[data-hovered="true"] .rainbow-spinner {
+  opacity: 1;
+}
+
+/* Living organic emerald-blue blob animations */
+@keyframes spinOnce {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.animate-spin-once {
+  animation: spinOnce 480ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes blobBreathe {
+  0%, 100% {
+    border-radius: 58% 42% 62% 38% / 44% 58% 42% 56%;
+    transform: scale(1) rotate(0deg);
+  }
+  33% {
+    border-radius: 44% 56% 48% 52% / 58% 42% 54% 46%;
+    transform: scale(1.055) rotate(2deg);
+  }
+  66% {
+    border-radius: 52% 48% 38% 62% / 48% 54% 46% 52%;
+    transform: scale(0.975) rotate(-2deg);
+  }
+}
+
+.blob-core {
+  background:
+    radial-gradient(circle at 28% 24%, rgba(167, 243, 208, 0.38), transparent 46%),
+    radial-gradient(circle at 80% 82%, rgba(59, 147, 247, 0.5), transparent 54%),
+    linear-gradient(135deg, #076453 0%, #0D8272 58%, #1A7CB8 100%);
+  animation: blobBreathe 3200ms ease-in-out infinite;
+  box-shadow:
+    0 14px 32px -8px rgba(7, 100, 83, 0.42),
+    0 4px 14px -2px rgba(29, 111, 226, 0.22),
+    inset 0 1px 1px rgba(255, 255, 255, 0.32);
+}
+
+@keyframes haloPulse {
+  0%, 100% {
+    transform: scale(0.94);
+    opacity: 0.44;
+  }
+  50% {
+    transform: scale(1.22);
+    opacity: 0.14;
+  }
+}
+.blob-halo {
+  background: radial-gradient(
+    circle at 40% 35%,
+    rgba(136, 213, 192, 0.72),
+    rgba(59, 147, 247, 0.36) 68%,
+    transparent 100%
+  );
+  animation: haloPulse 2600ms ease-in-out infinite;
+}
+
+@keyframes haloSecondary {
+  0%, 100% {
+    transform: scale(1.12) rotate(0deg);
+    opacity: 0.22;
+  }
+  50% {
+    transform: scale(0.92) rotate(12deg);
+    opacity: 0.08;
+  }
+}
+.blob-halo-outer {
+  border-radius: 48% 52% 58% 42% / 55% 44% 56% 45%;
+  background: radial-gradient(circle, rgba(29, 111, 226, 0.22), transparent 72%);
+  animation: haloSecondary 3800ms ease-in-out infinite;
+}
+
+@keyframes gentleFloat {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-5px); }
+}
+.float-slow {
+  animation: gentleFloat 3200ms ease-in-out infinite;
+}
+.float-slow-delayed {
+  animation: gentleFloat 3200ms ease-in-out 900ms infinite;
+}
+
+@keyframes dashFlow {
+  to {
+    stroke-dashoffset: -18;
+  }
+}
+.tether-flow {
+  animation: dashFlow 1.6s linear infinite;
+}
+
+@keyframes scanPing {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.75;
+  }
+  100% {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+}
+.scan-ping-ring {
+  animation: scanPing 900ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes pendingOrbitPulse {
+  0%, 100% {
+    opacity: 0.58;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+}
+.pending-orbit-ring {
+  animation: pendingOrbitPulse 1700ms ease-in-out infinite;
+}
+
+@keyframes progressIndeterminate {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(310%);
+  }
+}
+.progress-indeterminate {
+  animation: progressIndeterminate 1500ms ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rainbow-spinner,
+  .blob-core,
+  .blob-halo,
+  .blob-halo-outer,
+  .float-slow,
+  .float-slow-delayed,
+  .animate-spin-once,
+  .tether-flow,
+  .scan-ping-ring,
+  .pending-orbit-ring,
+  .progress-indeterminate {
+    animation: none !important;
+  }
 }

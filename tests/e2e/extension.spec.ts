@@ -122,8 +122,10 @@ async function openMockAndPanel(
 
 async function configureFastDelays(panelPage: Page, maxPages: number): Promise<void> {
   await panelPage.getByTestId('max-pages-input').fill(String(maxPages));
+  await panelPage.getByTestId('open-settings-btn').click();
   await panelPage.getByTestId('min-delay-input').fill('30');
   await panelPage.getByTestId('max-delay-input').fill('60');
+  await panelPage.getByTestId('save-settings-btn').click();
 }
 
 async function exportAndReadCsv(panelPage: Page) {
@@ -154,7 +156,7 @@ test('Mock 1: Paginated table + background <a href> multi-tab detail + summary m
   const { context, extensionId, cleanup } = await launchWithExtension();
   try {
     const { panelPage } = await openMockAndPanel(context, extensionId, `${baseUrl}/mock-table`);
-    await expect(panelPage.getByTestId('detection-badge')).toContainText('Detected 3 results');
+    await expect(panelPage.getByTestId('detection-badge')).toContainText('3 doctors found');
 
     await configureFastDelays(panelPage, 2); // 3 pages exist, cap at 2 -> 6 doctors
     await panelPage.getByTestId('start-btn').click();
@@ -184,11 +186,12 @@ test('Mock 2: <ul> directory + in-page modals + icon contacts + fax exclusion', 
   const { context, extensionId, cleanup } = await launchWithExtension();
   try {
     const { panelPage } = await openMockAndPanel(context, extensionId, `${baseUrl}/mock-modal`);
-    await expect(panelPage.getByTestId('detection-badge')).toContainText('Detected 2 results');
+    await expect(panelPage.getByTestId('detection-badge')).toContainText('2 doctors found');
 
     await configureFastDelays(panelPage, 5);
     await panelPage.getByTestId('start-btn').click();
 
+    await expect(panelPage.getByTestId('page-progress')).toContainText('/ 2', { timeout: 15000 });
     await expect(panelPage.getByTestId('job-phase')).toContainText('COMPLETED', { timeout: 25000 });
     await expect(panelPage.getByTestId('stat-extracted')).toHaveText('4');
 
@@ -210,11 +213,12 @@ test('Mock 3: Hash-routed SPA card grid + spinner + Back to Results + Load More'
   const { context, extensionId, cleanup } = await launchWithExtension();
   try {
     const { panelPage } = await openMockAndPanel(context, extensionId, `${baseUrl}/mock-spa`);
-    await expect(panelPage.getByTestId('detection-badge')).toContainText('Detected 2 results');
+    await expect(panelPage.getByTestId('detection-badge')).toContainText('2 doctors found');
 
     await configureFastDelays(panelPage, 5);
     await panelPage.getByTestId('start-btn').click();
 
+    await expect(panelPage.getByTestId('page-progress')).toContainText('/ 2', { timeout: 15000 });
     await expect(panelPage.getByTestId('job-phase')).toContainText('COMPLETED', { timeout: 25000 });
     await expect(panelPage.getByTestId('stat-extracted')).toHaveText('4');
 
@@ -239,11 +243,12 @@ test('Mock 4: Multilingual German & Nordic directory + diacritics + non-guessing
       extensionId,
       `${baseUrl}/mock-multilingual`
     );
-    await expect(panelPage.getByTestId('detection-badge')).toContainText('Detected 2 results');
+    await expect(panelPage.getByTestId('detection-badge')).toContainText('2 doctors found');
 
     await configureFastDelays(panelPage, 5);
     await panelPage.getByTestId('start-btn').click();
 
+    await expect(panelPage.getByTestId('page-progress')).toContainText('/ 2', { timeout: 15000 });
     await expect(panelPage.getByTestId('job-phase')).toContainText('COMPLETED', { timeout: 25000 });
     await expect(panelPage.getByTestId('stat-extracted')).toHaveText('4');
 
@@ -276,7 +281,7 @@ test('Mock 5: Full-page POST postback + JS window.open tabs + CAPTCHA pause & re
       extensionId,
       `${baseUrl}/mock-postback?captchaOnPage=2`
     );
-    await expect(panelPage.getByTestId('detection-badge')).toContainText('Detected 2 results');
+    await expect(panelPage.getByTestId('detection-badge')).toContainText('2 doctors found');
 
     await configureFastDelays(panelPage, 5);
     await panelPage.getByTestId('start-btn').click();
@@ -305,34 +310,80 @@ test('Mock 5: Full-page POST postback + JS window.open tabs + CAPTCHA pause & re
   }
 });
 
-test('Pause, export partial CSV, and resume cleanly', async () => {
+test('Pause removes Export CSV button, allows delay edits, and resumes cleanly', async () => {
   const { context, extensionId, cleanup } = await launchWithExtension();
   try {
     const { panelPage } = await openMockAndPanel(context, extensionId, `${baseUrl}/mock-table`);
-    await expect(panelPage.getByTestId('detection-badge')).toContainText('Detected 3 results');
+    await expect(panelPage.getByTestId('detection-badge')).toContainText('3 doctors found');
 
     await panelPage.getByTestId('max-pages-input').fill('2');
+    await panelPage.getByTestId('open-settings-btn').click();
     await panelPage.getByTestId('min-delay-input').fill('450');
     await panelPage.getByTestId('max-delay-input').fill('550');
+    await panelPage.getByTestId('save-settings-btn').click();
     await panelPage.getByTestId('start-btn').click();
 
     // Wait until at least 1 record is extracted, then pause
     await expect(panelPage.getByTestId('stat-extracted')).not.toHaveText('0', { timeout: 15000 });
     await panelPage.getByTestId('pause-btn').click();
     await expect(panelPage.getByTestId('job-phase')).toContainText('PAUSED_USER');
-
-    const partialCsv = await exportAndReadCsv(panelPage);
-    expect(partialCsv.hasBom).toBe(true);
-    expect(partialCsv.rows.length).toBeGreaterThanOrEqual(1);
-    expect(partialCsv.rows.length).toBeLessThan(6);
+    await expect(panelPage.getByTestId('export-csv-btn')).toHaveCount(0);
 
     // Resume to completion
+    await panelPage.getByTestId('paused-settings-btn').click();
     await panelPage.getByTestId('min-delay-input').fill('30');
     await panelPage.getByTestId('max-delay-input').fill('60');
+    await panelPage.getByTestId('save-settings-btn').click();
     await panelPage.getByTestId('resume-btn').click();
 
     await expect(panelPage.getByTestId('job-phase')).toContainText('COMPLETED', { timeout: 25000 });
     await expect(panelPage.getByTestId('stat-extracted')).toHaveText('6');
+  } finally {
+    await cleanup();
+  }
+});
+
+test('Accurate detected page total with All Pages, Stop from paused -> partial CSV, and Clear modal confirmation', async () => {
+  const { context, extensionId, cleanup } = await launchWithExtension();
+  try {
+    const { panelPage } = await openMockAndPanel(context, extensionId, `${baseUrl}/mock-table`);
+    await expect(panelPage.getByTestId('detection-badge')).toContainText('3 doctors found');
+
+    await panelPage.getByTestId('all-pages-checkbox').check();
+    await panelPage.getByTestId('open-settings-btn').click();
+    await panelPage.getByTestId('min-delay-input').fill('450');
+    await panelPage.getByTestId('max-delay-input').fill('550');
+    await panelPage.getByTestId('save-settings-btn').click();
+    await panelPage.getByTestId('start-btn').click();
+
+    // Even with All pages checked (cap 100), page progress denominator uses detected 3 pages
+    await expect(panelPage.getByTestId('page-progress')).toContainText('/ 3', { timeout: 15000 });
+    await expect(panelPage.getByTestId('stat-extracted')).not.toHaveText('0', { timeout: 15000 });
+
+    await panelPage.getByTestId('pause-btn').click();
+    await expect(panelPage.getByTestId('job-phase')).toContainText('PAUSED_USER');
+    await expect(panelPage.getByTestId('export-csv-btn')).toHaveCount(0);
+
+    // Stop & finish navigates to CompletedView where partial CSV export + Clear modal live
+    await panelPage.getByTestId('stop-btn').click();
+    await expect(panelPage.getByTestId('job-phase')).toContainText('STOPPED');
+
+    const partialCsv = await exportAndReadCsv(panelPage);
+    expect(partialCsv.hasBom).toBe(true);
+    expect(partialCsv.rows.length).toBeGreaterThanOrEqual(1);
+    expect(partialCsv.rows.length).toBeLessThan(9);
+
+    // Clear opens confirmation modal popup; Cancel preserves records, Clear all clears session
+    await panelPage.getByTestId('clear-session-btn').click();
+    await expect(panelPage.getByTestId('clear-confirm-dialog')).toBeVisible();
+    await panelPage.getByTestId('cancel-clear-btn').click();
+    await expect(panelPage.getByTestId('clear-confirm-dialog')).toBeHidden();
+    await expect(panelPage.getByTestId('export-csv-btn')).toBeVisible();
+
+    await panelPage.getByTestId('clear-session-btn').click();
+    await expect(panelPage.getByTestId('clear-confirm-dialog')).toBeVisible();
+    await panelPage.getByTestId('confirm-clear-btn').click();
+    await expect(panelPage.getByTestId('start-btn')).toBeVisible();
   } finally {
     await cleanup();
   }
@@ -376,8 +427,8 @@ test('Tier 2 Visual Picker, Site Profile persistence, JSON export, and profile-d
       }
     });
 
-    // Switch to Site Profiles tab and verify saved profile + JSON export
-    await panelPage.getByTestId('tab-profiles').click();
+    // Open Settings to verify saved profile + JSON export
+    await panelPage.getByTestId('open-settings-btn').click();
     await expect(panelPage.getByTestId('profiles-list')).toContainText('127.0.0.1');
 
     const [jsonDownload] = await Promise.all([
@@ -389,12 +440,13 @@ test('Tier 2 Visual Picker, Site Profile persistence, JSON export, and profile-d
     expect(exportedProfiles).toHaveLength(1);
     expect(exportedProfiles[0].itemSelector).toContain('x-box');
 
-    // Run extraction using the newly created Site Profile
-    await panelPage.getByTestId('tab-records').click();
-    await expect(panelPage.getByTestId('detection-badge')).toContainText('Detected 2 results in Site Profile');
+    // Return to Setup and run extraction using the newly created Site Profile
+    await panelPage.getByTestId('settings-back-btn').click();
+    await expect(panelPage.getByTestId('detection-badge')).toContainText('2 doctors found in Site Profile');
     await configureFastDelays(panelPage, 5);
     await panelPage.getByTestId('start-btn').click();
 
+    await expect(panelPage.getByTestId('page-progress')).toContainText('/ 2', { timeout: 15000 });
     await expect(panelPage.getByTestId('job-phase')).toContainText('COMPLETED', { timeout: 25000 });
     await expect(panelPage.getByTestId('stat-extracted')).toHaveText('3');
 
@@ -421,7 +473,7 @@ test('Mock 7a: CPSO-style same-tab JS links + reset-to-page-1 on back + async sp
     // Wait for initial async spinner to finish rendering Page 1
     await expect(mockPage.locator('#physicianTable tbody tr')).toHaveCount(2, { timeout: 10000 });
     await panelPage.reload();
-    await expect(panelPage.getByTestId('detection-badge')).toContainText('Detected 2 results', {
+    await expect(panelPage.getByTestId('detection-badge')).toContainText('2 doctors found', {
       timeout: 10000,
     });
 
@@ -467,7 +519,7 @@ test('Mock 7b: Reset-to-page-1 without numeric page links restores via Next step
     );
     await expect(mockPage.locator('#physicianTable tbody tr')).toHaveCount(2, { timeout: 10000 });
     await panelPage.reload();
-    await expect(panelPage.getByTestId('detection-badge')).toContainText('Detected 2 results', {
+    await expect(panelPage.getByTestId('detection-badge')).toContainText('2 doctors found', {
       timeout: 10000,
     });
 

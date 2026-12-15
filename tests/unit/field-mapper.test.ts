@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { extractDetailAcrossTabs } from '@/lib/extraction/detail-tabs';
 import { mapKvPairsToFields } from '@/lib/extraction/field-mapper';
-import { extractKeyValuePairs } from '@/lib/extraction/kv-extractor';
+import { extractKeyValuePairs, extractSummaryRowData } from '@/lib/extraction/kv-extractor';
 import { buildMergedDoctorRecord } from '@/lib/extraction/merger';
 import type { SiteProfile } from '@/lib/types/profile';
 
@@ -183,5 +183,49 @@ describe('KV extraction & multilingual field mapping', () => {
 
     expect(rec.core.Name).toBe('Dr. Erik Lind');
     expect(rec.warnings).toEqual(['Specialty', 'Location']);
+  });
+
+  it('extracts concise doctor names from noisy list cards and ignores generic trigger labels', () => {
+    const doc = makeDoc(`
+      <div class="doc-card">
+        <h3>Dr. Eleanor Vance <span class="specialty-badge">Cardiology · Chief of Staff</span></h3>
+        <div class="role">Senior Attending Physician, University Hospital</div>
+        <a class="profile-btn" href="/doc/1">View Profile</a>
+      </div>
+      <table>
+        <thead><tr><th>Name</th><th>Specialty</th></tr></thead>
+        <tbody>
+          <tr id="noisy-row">
+            <td>
+              <a href="/doc/2">Dr. Marcus Reid</a>
+              <br />
+              <span class="subtitle">Internal Medicine • Department Lead</span>
+            </td>
+            <td>Internal Medicine</td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="x-box">
+        <span class="x-go">Dr. Helena Vance</span>
+        <span> | Rheumatology</span>
+      </div>
+    `);
+
+    const card = doc.querySelector('.doc-card')!;
+    const cardTrigger = card.querySelector('.profile-btn')!;
+    const cardRes = extractSummaryRowData(card, [], cardTrigger);
+    expect(cardRes.headingName).toBe('Dr. Eleanor Vance');
+
+    const row = doc.getElementById('noisy-row')!;
+    const rowRes = extractSummaryRowData(row, ['Name', 'Specialty'], row.querySelector('a'));
+    const rowMapped = mapKvPairsToFields({
+      pairs: rowRes.pairs,
+      fallbackName: rowRes.headingName,
+    });
+    expect(rowMapped.core.Name).toBe('Dr. Marcus Reid');
+
+    const customBox = doc.querySelector('.x-box')!;
+    const boxRes = extractSummaryRowData(customBox, [], customBox.querySelector('.x-go'));
+    expect(boxRes.headingName).toBe('Dr. Helena Vance');
   });
 });

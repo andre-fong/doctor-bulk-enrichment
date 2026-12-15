@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { LayoutGroup, MotionConfig } from 'motion/react';
 import { browser } from 'wxt/browser';
-import { Stethoscope } from 'lucide-react';
 import { serializeRecordsToCsv } from '../../lib/export/csv';
 import {
   createInitialJobState,
@@ -13,12 +13,33 @@ import {
 import type { BgBroadcastMessage, PickerMode } from '../../lib/types/messages';
 import type { SiteProfile } from '../../lib/types/profile';
 import type { DoctorRecord, SkippedItem } from '../../lib/types/schema';
-import { DetectionCard } from './components/DetectionCard';
-import { ExportBar } from './components/ExportBar';
-import { PreviewTable } from './components/PreviewTable';
-import { ProfileManager } from './components/ProfileManager';
-import { ProgressBanner } from './components/ProgressBanner';
-import { RunControls } from './components/RunControls';
+import { CompletedView } from './components/CompletedView';
+import { ExtractingView, type PendingOrbitSlot } from './components/ExtractingView';
+import { SettingsView } from './components/SettingsView';
+import { SetupView } from './components/SetupView';
+import { MAX_ORBIT_WAVE_SIZE } from './utils/orbitLayout';
+import {
+  absorbActiveWaves,
+  advanceWaveForScannedDoctor,
+  computeWaveCapacity,
+  formatDoctorDisplayName,
+  getDoctorInitials,
+  type ActiveOrbitWave,
+} from './utils/waveState';
+
+const DEBUG_STORAGE_KEY = 'mde_debug_mode';
+const ABSORB_CLEANUP_MS = 860;
+const LAUNCH_MORPH_MS = 520;
+
+type ActiveView = 'setup' | 'extracting' | 'completed' | 'settings';
+
+function readInitialDebugMode(): boolean {
+  try {
+    return window.localStorage.getItem(DEBUG_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
 
 async function resolveTargetTab(): Promise<{ id: number; url: string } | null> {
   const params = new URLSearchParams(window.location.search);
@@ -57,17 +78,71 @@ export default function App() {
   const [records, setRecords] = useState<DoctorRecord[]>([]);
   const [skipped, setSkipped] = useState<SkippedItem[]>([]);
   const [profiles, setProfiles] = useState<SiteProfile[]>([]);
-  const [activeTabView, setActiveTabView] = useState<'records' | 'profiles'>('records');
   const [permissionWarning, setPermissionWarning] = useState(false);
 
+  const [debugMode, setDebugMode] = useState<boolean>(readInitialDebugMode);
+  const [viewOverride, setViewOverride] = useState<'setup' | 'completed' | 'settings' | null>(null);
+  const [settingsReturnView, setSettingsReturnView] = useState<'setup' | 'extracting' | 'completed'>('setup');
+
+  // Orbital wave animation state driven by real background extraction events
+  const [activeWaves, setActiveWaves] = useState<ActiveOrbitWave[]>([]);
+  const [pageScannedCount, setPageScannedCount] = useState(0);
+  const [isLaunching, setIsLaunching] = useState(false);
+  const [latestDoctorName, setLatestDoctorName] = useState<string | null>(null);
+
   const tabInfoRef = useRef(tabInfo);
-  const phaseRef = useRef(state.phase);
+  const stateRef = useRef(state);
+  const seenRecordIdsRef = useRef<Set<string>>(new Set());
+  const pageScannedCountRef = useRef(0);
+  const lastPageRef = useRef(0);
+  const isLaunchingRef = useRef(false);
+  const launchTimerRef = useRef<number | null>(null);
+  const cleanupTimersRef = useRef<number[]>([]);
+  const scheduledRemovalIdsRef = useRef<Set<string>>(new Set());
+  const completedPendingFingerprintsRef = useRef<Set<string>>(new Set());
+
   useEffect(() => {
     tabInfoRef.current = tabInfo;
   }, [tabInfo]);
+
   useEffect(() => {
-    phaseRef.current = state.phase;
-  }, [state.phase]);
+    stateRef.current = state;
+  }, [state]);
+
+  const clearLaunchTimer = useCallback(() => {
+    if (launchTimerRef.current !== null) {
+      window.clearTimeout(launchTimerRef.current);
+      launchTimerRef.current = null;
+    }
+  }, []);
+
+  const clearCleanupTimers = useCallback(() => {
+    cleanupTimersRef.current.forEach((id) => window.clearTimeout(id));
+    cleanupTimersRef.current = [];
+    scheduledRemovalIdsRef.current.clear();
+  }, []);
+
+  useEffect(() => {
+    for (const wave of activeWaves) {
+      if (wave.absorbing && !scheduledRemovalIdsRef.current.has(wave.waveId)) {
+        scheduledRemovalIdsRef.current.add(wave.waveId);
+        const waveId = wave.waveId;
+        const id = window.setTimeout(() => {
+          scheduledRemovalIdsRef.current.delete(waveId);
+          setActiveWaves((prev) => prev.filter((w) => w.waveId !== waveId));
+          cleanupTimersRef.current = cleanupTimersRef.current.filter((t) => t !== id);
+        }, ABSORB_CLEANUP_MS);
+        cleanupTimersRef.current.push(id);
+      }
+    }
+  }, [activeWaves]);
+
+  useEffect(() => {
+    return () => {
+      clearLaunchTimer();
+      clearCleanupTimers();
+    };
+  }, [clearLaunchTimer, clearCleanupTimers]);
 
   const scanTab = useCallback(async (tabId: number) => {
     setScanning(true);
@@ -105,9 +180,17 @@ export default function App() {
 
     if (jobState) {
       setState(jobState);
+      stateRef.current = jobState;
       setConfig(jobState.config);
+      lastPageRef.current = jobState.currentPage;
+      const initialScanned = jobState.currentPageCompletedCount || jobState.currentPageItemIndex;
+      pageScannedCountRef.current = initialScanned;
+      setPageScannedCount(initialScanned);
     }
-    if (Array.isArray(recs)) setRecords(recs);
+    if (Array.isArray(recs)) {
+      seenRecordIdsRef.current = new Set(recs.map((r) => r.id));
+      setRecords(recs);
+    }
     if (Array.isArray(skipList)) setSkipped(skipList);
     if (Array.isArray(profList)) setProfiles(profList);
     setTabInfo(resolvedTab);
@@ -125,17 +208,100 @@ export default function App() {
       if (!msg || typeof msg !== 'object' || !('type' in msg)) return;
 
       if (msg.type === 'JOB_STATE_UPDATED') {
-        setState(msg.state);
-        setConfig(msg.state.config);
+        const nextState = msg.state;
+        if (!nextState.pendingItem) {
+          completedPendingFingerprintsRef.current.clear();
+        }
+        setState(nextState);
+        stateRef.current = nextState;
+        setConfig(nextState.config);
+
+        if (nextState.currentPage > lastPageRef.current) {
+          if (lastPageRef.current > 0) {
+            setActiveWaves((prev) => absorbActiveWaves(prev).nextWaves);
+          }
+          lastPageRef.current = nextState.currentPage;
+          pageScannedCountRef.current = 0;
+          setPageScannedCount(0);
+        }
+
+        if (
+          nextState.phase === 'RUNNING_ADVANCE_PAGE' ||
+          nextState.phase === 'RUNNING_WAIT_NEXT_PAGE' ||
+          nextState.phase === 'COMPLETED' ||
+          nextState.phase === 'STOPPED'
+        ) {
+          setActiveWaves((prev) => absorbActiveWaves(prev).nextWaves);
+        }
+
+        if (nextState.phase === 'IDLE') {
+          clearLaunchTimer();
+          clearCleanupTimers();
+          isLaunchingRef.current = false;
+          setIsLaunching(false);
+          setActiveWaves([]);
+          setPageScannedCount(0);
+          pageScannedCountRef.current = 0;
+          lastPageRef.current = 0;
+          completedPendingFingerprintsRef.current.clear();
+          setLatestDoctorName(null);
+        }
       } else if (msg.type === 'RECORDS_UPDATED') {
-        setRecords(msg.records);
+        const incoming = msg.records;
+        const newlyAdded = incoming.filter((r) => !seenRecordIdsRef.current.has(r.id));
+        for (const r of incoming) {
+          seenRecordIdsRef.current.add(r.id);
+        }
+
+        setRecords(incoming);
         setSkipped(msg.skipped);
+
+        const curState = stateRef.current;
+        const activelyExtracting =
+          isLaunchingRef.current ||
+          isRunningPhase(curState.phase) ||
+          curState.phase === 'PAUSED_USER' ||
+          curState.phase === 'PAUSED_BLOCKED';
+
+        if (newlyAdded.length > 0 && activelyExtracting) {
+          if (curState.pendingItem?.fingerprint) {
+            completedPendingFingerprintsRef.current.add(curState.pendingItem.fingerprint);
+          }
+          const absPage = Math.max(1, curState.currentPage);
+          const pageTotal = curState.currentPageItemCount;
+          const baseIndex = pageScannedCountRef.current;
+          const nextPageScannedCount = baseIndex + newlyAdded.length;
+
+          pageScannedCountRef.current = nextPageScannedCount;
+          setPageScannedCount(nextPageScannedCount);
+          setLatestDoctorName(newlyAdded[newlyAdded.length - 1]?.core.Name || null);
+
+          setActiveWaves((prevWaves) => {
+            let working = prevWaves;
+            newlyAdded.forEach((rec, offset) => {
+              const res = advanceWaveForScannedDoctor(
+                working,
+                {
+                  id: rec.id,
+                  name: rec.core.Name || 'Doctor',
+                  initials: getDoctorInitials(rec.core.Name),
+                },
+                baseIndex + offset,
+                pageTotal,
+                absPage,
+                MAX_ORBIT_WAVE_SIZE
+              );
+              working = res.nextWaves;
+            });
+            return working;
+          });
+        }
       } else if (msg.type === 'DETECTION_UPDATED') {
         setSummary(msg.summary);
       } else if (msg.type === 'PROFILES_UPDATED') {
         setProfiles(msg.profiles);
         const curTab = tabInfoRef.current;
-        if (curTab && !isRunningPhase(phaseRef.current)) {
+        if (curTab && !isRunningPhase(stateRef.current.phase)) {
           void scanTab(curTab.id);
         }
       }
@@ -151,6 +317,7 @@ export default function App() {
         await scanTab(resolved.id);
       }
     };
+
     const onTabUpdated = async (
       updatedId: number,
       info: { status?: string }
@@ -159,7 +326,7 @@ export default function App() {
       if (info.status === 'complete' && curTab && updatedId === curTab.id) {
         const resolved = await resolveTargetTab();
         setTabInfo(resolved);
-        if (resolved && !isRunningPhase(phaseRef.current)) {
+        if (resolved && !isRunningPhase(stateRef.current.phase)) {
           await scanTab(resolved.id);
         }
       }
@@ -173,11 +340,34 @@ export default function App() {
       browser.tabs.onActivated.removeListener(onActivated);
       browser.tabs.onUpdated.removeListener(onTabUpdated);
     };
-  }, [refreshAll, scanTab]);
+  }, [clearCleanupTimers, clearLaunchTimer, refreshAll, scanTab]);
 
   const handleConfigChange = async (nextConfig: JobConfig) => {
     setConfig(nextConfig);
     await browser.runtime.sendMessage({ type: 'UPDATE_CONFIG', config: nextConfig });
+  };
+
+  const handleToggleDebug = () => {
+    setDebugMode((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(DEBUG_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore storage restrictions
+      }
+      return next;
+    });
+  };
+
+  const handleSaveSettings = async (nextConfig: JobConfig, nextDebug: boolean) => {
+    setDebugMode(nextDebug);
+    try {
+      window.localStorage.setItem(DEBUG_STORAGE_KEY, String(nextDebug));
+    } catch {
+      // Ignore storage restrictions
+    }
+    await handleConfigChange(nextConfig);
+    setViewOverride(settingsReturnView === 'extracting' ? null : settingsReturnView);
   };
 
   const handleToggleHighlight = async () => {
@@ -204,17 +394,54 @@ export default function App() {
   const handleStart = async () => {
     const resolved = tabInfo ?? (await resolveTargetTab());
     if (!resolved) return;
+
+    clearLaunchTimer();
+    clearCleanupTimers();
     setHighlightEnabled(false);
-    await browser.runtime.sendMessage({
-      type: 'TOGGLE_HIGHLIGHT',
-      tabId: resolved.id,
-      enabled: false,
-    }).catch(() => {});
+    setActiveWaves([]);
+    setPageScannedCount(0);
+    pageScannedCountRef.current = 0;
+    lastPageRef.current = 0;
+    completedPendingFingerprintsRef.current.clear();
+    setLatestDoctorName(null);
+    setViewOverride(null);
+
+    isLaunchingRef.current = true;
+    setIsLaunching(true);
+    launchTimerRef.current = window.setTimeout(() => {
+      isLaunchingRef.current = false;
+      setIsLaunching(false);
+    }, LAUNCH_MORPH_MS);
+
+    await browser.runtime
+      .sendMessage({
+        type: 'TOGGLE_HIGHLIGHT',
+        tabId: resolved.id,
+        enabled: false,
+      })
+      .catch(() => {});
+
     await browser.runtime.sendMessage({
       type: 'START_JOB',
       tabId: resolved.id,
       config,
     });
+  };
+
+  const handleClearSession = async () => {
+    clearLaunchTimer();
+    clearCleanupTimers();
+    isLaunchingRef.current = false;
+    setIsLaunching(false);
+    setActiveWaves([]);
+    setPageScannedCount(0);
+    pageScannedCountRef.current = 0;
+    lastPageRef.current = 0;
+    seenRecordIdsRef.current.clear();
+    completedPendingFingerprintsRef.current.clear();
+    setLatestDoctorName(null);
+    setViewOverride(null);
+    await browser.runtime.sendMessage({ type: 'CLEAR_SESSION' });
   };
 
   const handleRequestHostAccess = async () => {
@@ -228,6 +455,13 @@ export default function App() {
     }
   };
 
+  let hostname = '';
+  try {
+    hostname = tabInfo?.url ? new URL(tabInfo.url).hostname : '';
+  } catch {
+    hostname = '';
+  }
+
   const handleExportCsv = () => {
     const csv = serializeRecordsToCsv(records, config.includeMetadata);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -240,127 +474,349 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
-  const running = isRunningPhase(state.phase);
-  let hostname = '';
-  try {
-    hostname = tabInfo?.url ? new URL(tabInfo.url).hostname : '';
-  } catch {
-    hostname = '';
-  }
+  const matchedProfile = useMemo(() => {
+    if (summary?.matchedProfileId) {
+      return profiles.find((p) => p.id === summary.matchedProfileId);
+    }
+    if (state.activeProfileId) {
+      return profiles.find((p) => p.id === state.activeProfileId);
+    }
+    return undefined;
+  }, [profiles, state.activeProfileId, summary?.matchedProfileId]);
+
+  const siteProfileDisplay =
+    summary?.matchedProfileName || matchedProfile?.name || hostname || 'No active web page';
+
+  const activeView: ActiveView = useMemo(() => {
+    if (viewOverride === 'settings') return 'settings';
+    if (
+      isRunningPhase(state.phase) ||
+      state.phase === 'PAUSED_USER' ||
+      state.phase === 'PAUSED_BLOCKED'
+    ) {
+      return 'extracting';
+    }
+    if (state.phase === 'COMPLETED') {
+      return viewOverride === 'setup' ? 'setup' : 'completed';
+    }
+    if (state.phase === 'STOPPED') {
+      if (viewOverride === 'setup') return 'setup';
+      return records.length > 0 ? 'completed' : 'setup';
+    }
+    return viewOverride === 'completed' ? 'completed' : 'setup';
+  }, [records.length, state.phase, viewOverride]);
+
+  const openSettingsFrom = (origin: 'setup' | 'extracting' | 'completed') => {
+    setSettingsReturnView(origin);
+    setViewOverride('settings');
+  };
+
+  const userCap = config.allPages ? Math.max(1, config.allPagesCap) : Math.max(1, config.maxPages);
+  const currentPage = Math.max(1, state.currentPage);
+  const pageTotalCount = Math.max(state.currentPageItemCount, pageScannedCount);
+  const pageCompletedCount = Math.min(
+    pageTotalCount,
+    Math.max(pageScannedCount, state.currentPageCompletedCount)
+  );
+  const totalWavesOnPage = Math.max(
+    1,
+    Math.ceil(Math.max(1, pageTotalCount) / MAX_ORBIT_WAVE_SIZE)
+  );
+  const currentWaveIndex = Math.min(
+    totalWavesOnPage - 1,
+    Math.floor(Math.max(0, pageScannedCount - 1) / MAX_ORBIT_WAVE_SIZE)
+  );
+
+  const detectedPages =
+    state.detectedTotalPages ??
+    (state.currentPage <= 1 ? (summary?.detectedTotalPages ?? null) : null);
+
+  const effectiveTargetPages: number | null =
+    detectedPages !== null
+      ? Math.min(userCap, Math.max(currentPage, detectedPages))
+      : config.allPages
+        ? null
+        : userCap;
+
+  const isIndeterminate = state.phase !== 'COMPLETED' && effectiveTargetPages === null;
+
+  const progressPercent = useMemo(() => {
+    if (state.phase === 'COMPLETED') return 100;
+    if (isIndeterminate || effectiveTargetPages === null) return 0;
+
+    const processedInRun = state.completedPagesItemTotal + pageCompletedCount;
+    const isFinalKnownPage =
+      currentPage >= effectiveTargetPages ||
+      (!state.currentPageHasNext && state.currentPageItemCount > 0);
+
+    if (isFinalKnownPage) {
+      const totalItemsTarget = Math.max(1, state.completedPagesItemTotal + pageTotalCount);
+      return Math.min(100, Math.round((processedInRun / totalItemsTarget) * 100));
+    }
+
+    if (
+      state.detectedTotalItems !== null &&
+      detectedPages !== null &&
+      userCap >= detectedPages
+    ) {
+      const totalItemsTarget = Math.max(processedInRun, state.detectedTotalItems, 1);
+      return Math.min(99, Math.round((processedInRun / totalItemsTarget) * 100));
+    }
+
+    const perPage = Math.max(1, state.baselineItemsPerPage ?? pageTotalCount);
+    const remainingPages = Math.max(0, effectiveTargetPages - currentPage);
+    const estimatedTotalItems = Math.max(
+      1,
+      state.completedPagesItemTotal + pageTotalCount + remainingPages * perPage
+    );
+    return Math.min(99, Math.round((processedInRun / estimatedTotalItems) * 100));
+  }, [
+    currentPage,
+    detectedPages,
+    effectiveTargetPages,
+    isIndeterminate,
+    pageCompletedCount,
+    pageTotalCount,
+    state.baselineItemsPerPage,
+    state.completedPagesItemTotal,
+    state.currentPageHasNext,
+    state.currentPageItemCount,
+    state.detectedTotalItems,
+    state.phase,
+    userCap,
+  ]);
+
+  const pendingSlot: PendingOrbitSlot | null = useMemo(() => {
+    const isScanningDoctor =
+      state.phase === 'RUNNING_EXTRACT_ITEM' ||
+      state.phase === 'RUNNING_WAIT_DETAIL' ||
+      state.phase === 'RUNNING_EXTRACT_DETAIL' ||
+      state.phase === 'RUNNING_RETURN_TO_LIST';
+
+    if (isLaunching || !isScanningDoctor || !state.pendingItem) return null;
+    if (completedPendingFingerprintsRef.current.has(state.pendingItem.fingerprint)) {
+      return null;
+    }
+
+    const slotIndex = pageScannedCount;
+    const waveIndex = Math.floor(slotIndex / MAX_ORBIT_WAVE_SIZE);
+    const indexInWave = slotIndex % MAX_ORBIT_WAVE_SIZE;
+    const waveId = `p${currentPage}-w${waveIndex}`;
+    const seed = currentPage * 100 + waveIndex + 1;
+    const capacity = computeWaveCapacity(
+      waveIndex,
+      pageTotalCount,
+      indexInWave + 1,
+      MAX_ORBIT_WAVE_SIZE
+    );
+    const label = formatDoctorDisplayName(
+      state.pendingItem.summaryData.Name,
+      `doctor #${state.currentPageItemIndex || slotIndex + 1}`
+    );
+
+    return {
+      key: `${waveId}-${state.pendingItem.fingerprint}`,
+      waveId,
+      waveIndex,
+      indexInWave,
+      seed,
+      capacity,
+      label,
+    };
+  }, [
+    currentPage,
+    isLaunching,
+    pageScannedCount,
+    pageTotalCount,
+    state.currentPageItemIndex,
+    state.pendingItem,
+    state.phase,
+  ]);
+
+  useEffect(() => {
+    if (!pendingSlot) return;
+    setActiveWaves((prev) => {
+      const hasEarlierNonAbsorbing = prev.some(
+        (w) => !w.absorbing && w.waveId !== pendingSlot.waveId
+      );
+      if (!hasEarlierNonAbsorbing) return prev;
+      return prev.map((w) =>
+        !w.absorbing && w.waveId !== pendingSlot.waveId ? { ...w, absorbing: true } : w
+      );
+    });
+  }, [pendingSlot]);
+
+  const { statusTitle, statusSub } = useMemo(() => {
+    if (isLaunching) {
+      return {
+        statusTitle: 'Starting extraction...',
+        statusSub: 'Connecting to doctor profiles on page 1',
+      };
+    }
+    if (state.phase === 'PAUSED_BLOCKED') {
+      return {
+        statusTitle: 'Verification needed',
+        statusSub: 'Solve the challenge on the webpage, then resume',
+      };
+    }
+    if (state.phase === 'PAUSED_USER') {
+      return {
+        statusTitle: 'Extraction paused',
+        statusSub: 'Ready whenever you want to continue or finish',
+      };
+    }
+    if (state.phase === 'RUNNING_ADVANCE_PAGE' || state.phase === 'RUNNING_WAIT_NEXT_PAGE') {
+      return {
+        statusTitle: `Opening page ${currentPage + 1}...`,
+        statusSub: 'Navigating to the next results page',
+      };
+    }
+    if (state.phase === 'RUNNING_RESTORE_PAGE' || state.phase === 'RUNNING_WAIT_RESTORE_PAGE') {
+      return {
+        statusTitle: `Restoring page ${state.targetUiPageNumber ?? currentPage}...`,
+        statusSub: 'Returning to the active directory page',
+      };
+    }
+    if (
+      state.phase === 'RUNNING_WAIT_DETAIL' ||
+      state.phase === 'RUNNING_EXTRACT_DETAIL' ||
+      state.phase === 'RUNNING_EXTRACT_ITEM'
+    ) {
+      const fallbackLabel =
+        state.currentPageItemIndex > 0 ? `doctor #${state.currentPageItemIndex}` : 'profile';
+      const targetName = formatDoctorDisplayName(
+        state.pendingItem?.summaryData.Name || latestDoctorName,
+        fallbackLabel
+      );
+      return {
+        statusTitle: `Reading ${targetName}...`,
+        statusSub: 'Collecting specialty, contact, and credentials',
+      };
+    }
+    const savedLabel = latestDoctorName
+      ? formatDoctorDisplayName(latestDoctorName, '')
+      : '';
+    return {
+      statusTitle: savedLabel ? `Saved ${savedLabel}` : `Scanning page ${currentPage}...`,
+      statusSub: 'Looking through directory entries',
+    };
+  }, [
+    currentPage,
+    isLaunching,
+    latestDoctorName,
+    state.currentPageItemIndex,
+    state.pendingItem?.summaryData.Name,
+    state.phase,
+    state.targetUiPageNumber,
+  ]);
+
+  const activeSelectorDisplay =
+    matchedProfile?.itemSelector ||
+    (summary?.containerType && summary.containerType !== 'none'
+      ? `auto:${summary.containerType}`
+      : 'auto-detect');
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
-      <header className="border-b border-slate-200 bg-white px-3 py-2.5 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <div className="h-7 w-7 rounded-md bg-brand-600 text-white flex items-center justify-center shrink-0">
-            <Stethoscope className="h-4 w-4" />
-          </div>
-          <div className="min-w-0">
-            <h1 className="text-xs font-bold text-slate-900 truncate">
-              Medical Directory Extractor
-            </h1>
-            <p className="text-[10px] text-slate-500 truncate" data-testid="active-host">
-              {hostname || 'No active web page'}
-            </p>
-          </div>
+    <MotionConfig reducedMotion="user">
+      <LayoutGroup id="medical-extractor-shell">
+        <div className="extension-shell min-h-screen w-full flex flex-col p-page-margin relative overflow-x-hidden">
+          {activeView === 'settings' && (
+            <SettingsView
+              config={config}
+              debugMode={debugMode}
+              siteProfileLabel={siteProfileDisplay}
+              hasMatchedProfile={Boolean(matchedProfile)}
+              profiles={profiles}
+              currentHostname={hostname}
+              onBack={() =>
+                setViewOverride(settingsReturnView === 'extracting' ? null : settingsReturnView)
+              }
+              onSave={(nextConfig, nextDebug) => void handleSaveSettings(nextConfig, nextDebug)}
+              onSaveProfile={(profile) =>
+                void browser.runtime.sendMessage({ type: 'SAVE_PROFILE', profile })
+              }
+              onDeleteProfile={(profileId) =>
+                void browser.runtime.sendMessage({ type: 'DELETE_PROFILE', profileId })
+              }
+              onImportProfiles={(imported) =>
+                void browser.runtime.sendMessage({ type: 'IMPORT_PROFILES', profiles: imported })
+              }
+            />
+          )}
+
+          {activeView === 'extracting' && (
+            <ExtractingView
+              siteProfile={siteProfileDisplay}
+              jobPhase={state.phase}
+              pauseReason={state.pauseReason}
+              debugMode={debugMode}
+              onToggleDebug={handleToggleDebug}
+              activeWaves={activeWaves}
+              pendingSlot={pendingSlot}
+              currentWaveIndex={currentWaveIndex}
+              totalWavesOnPage={totalWavesOnPage}
+              pageCompletedCount={pageCompletedCount}
+              pageTotalCount={pageTotalCount}
+              isLaunching={isLaunching}
+              totalSaved={records.length}
+              currentPage={currentPage}
+              targetPages={effectiveTargetPages}
+              userCap={userCap}
+              isIndeterminate={isIndeterminate}
+              progressPercent={progressPercent}
+              statusTitle={statusTitle}
+              statusSub={statusSub}
+              statusMessage={state.statusMessage}
+              warningsCount={state.stats.warningsCount}
+              skippedCount={skipped.length}
+              minDelayMs={config.minDelayMs}
+              maxDelayMs={config.maxDelayMs}
+              activeSelector={activeSelectorDisplay}
+              onPause={() => void browser.runtime.sendMessage({ type: 'PAUSE_JOB' })}
+              onResume={() => void browser.runtime.sendMessage({ type: 'RESUME_JOB' })}
+              onStop={() => void browser.runtime.sendMessage({ type: 'STOP_JOB' })}
+              onOpenSettings={() => openSettingsFrom('extracting')}
+            />
+          )}
+
+          {activeView === 'completed' && (
+            <CompletedView
+              siteProfile={siteProfileDisplay}
+              jobPhase={state.phase}
+              records={records}
+              skipped={skipped}
+              pagesScanned={Math.max(1, state.currentPage)}
+              warningsCount={state.stats.warningsCount}
+              onExportCsv={handleExportCsv}
+              onAddMore={() => setViewOverride('setup')}
+              onClear={() => void handleClearSession()}
+            />
+          )}
+
+          {activeView === 'setup' && (
+            <SetupView
+              siteProfile={siteProfileDisplay}
+              hostname={hostname}
+              summary={summary}
+              scanning={scanning}
+              isHighlighted={highlightEnabled}
+              disabled={!tabInfo}
+              permissionWarning={permissionWarning}
+              config={config}
+              matchedProfile={matchedProfile}
+              existingSavedCount={records.length}
+              onOpenSettings={() => openSettingsFrom('setup')}
+              onScan={() => tabInfo && void scanTab(tabInfo.id)}
+              onToggleHighlight={() => void handleToggleHighlight()}
+              onStartPicker={(mode) => void handleStartPicker(mode)}
+              onConfigChange={(c) => void handleConfigChange(c)}
+              onRequestHostAccess={() => void handleRequestHostAccess()}
+              onStart={() => void handleStart()}
+              onViewCompleted={records.length > 0 ? () => setViewOverride('completed') : undefined}
+            />
+          )}
         </div>
-        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
-          Proposal 1A
-        </span>
-      </header>
-
-      <main className="flex-1 p-3 space-y-2.5 overflow-y-auto">
-        {permissionWarning && (
-          <div className="rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-900">
-            <div>Unable to inspect the active tab. On Firefox MV3, ensure site access is granted or reload the page.</div>
-            <button
-              type="button"
-              onClick={handleRequestHostAccess}
-              className="mt-1.5 rounded bg-amber-600 px-2 py-1 text-[11px] font-semibold text-white"
-            >
-              Grant Site Access
-            </button>
-          </div>
-        )}
-
-        <DetectionCard
-          summary={summary}
-          scanning={scanning}
-          highlightEnabled={highlightEnabled}
-          disabled={running || !tabInfo}
-          onScan={() => tabInfo && void scanTab(tabInfo.id)}
-          onToggleHighlight={() => void handleToggleHighlight()}
-          onStartPicker={(mode) => void handleStartPicker(mode)}
-        />
-
-        <RunControls
-          config={config}
-          phase={state.phase}
-          canStart={Boolean(tabInfo) && (summary?.itemCount ?? 0) > 0}
-          onConfigChange={(c) => void handleConfigChange(c)}
-          onStart={() => void handleStart()}
-          onPause={() => void browser.runtime.sendMessage({ type: 'PAUSE_JOB' })}
-          onResume={() => void browser.runtime.sendMessage({ type: 'RESUME_JOB' })}
-          onStop={() => void browser.runtime.sendMessage({ type: 'STOP_JOB' })}
-        />
-
-        <ProgressBanner
-          state={state}
-          onResume={() => void browser.runtime.sendMessage({ type: 'RESUME_JOB' })}
-        />
-
-        <div className="flex border-b border-slate-200 text-xs font-medium">
-          <button
-            type="button"
-            data-testid="tab-records"
-            onClick={() => setActiveTabView('records')}
-            className={`px-3 py-1.5 border-b-2 transition ${
-              activeTabView === 'records'
-                ? 'border-brand-600 text-brand-700'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            Extracted ({records.length})
-          </button>
-          <button
-            type="button"
-            data-testid="tab-profiles"
-            onClick={() => setActiveTabView('profiles')}
-            className={`px-3 py-1.5 border-b-2 transition ${
-              activeTabView === 'profiles'
-                ? 'border-brand-600 text-brand-700'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            Site Profiles ({profiles.length})
-          </button>
-        </div>
-
-        {activeTabView === 'records' ? (
-          <PreviewTable records={records} skipped={skipped} />
-        ) : (
-          <ProfileManager
-            profiles={profiles}
-            currentHostname={hostname}
-            onSaveProfile={(profile) =>
-              void browser.runtime.sendMessage({ type: 'SAVE_PROFILE', profile })
-            }
-            onDeleteProfile={(profileId) =>
-              void browser.runtime.sendMessage({ type: 'DELETE_PROFILE', profileId })
-            }
-            onImportProfiles={(imported) =>
-              void browser.runtime.sendMessage({ type: 'IMPORT_PROFILES', profiles: imported })
-            }
-          />
-        )}
-      </main>
-
-      <ExportBar
-        recordCount={records.length}
-        isRunning={running}
-        onExportCsv={handleExportCsv}
-        onClearSession={() => void browser.runtime.sendMessage({ type: 'CLEAR_SESSION' })}
-      />
-    </div>
+      </LayoutGroup>
+    </MotionConfig>
   );
 }

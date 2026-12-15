@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   detectCurrentPageNumber,
   detectPaginationControl,
+  detectTotalPages,
   findPageNumberControl,
 } from '@/lib/dom/pagination-detector';
+import type { SiteProfile } from '@/lib/types/profile';
 
 function makeDoc(html: string, url = 'https://example.org/search?paged=1'): Document {
   const doc = document.implementation.createHTMLDocument('Pagination Test');
@@ -219,5 +221,143 @@ describe('detectPaginationControl', () => {
       'https://example.org/search'
     );
     expect(detectCurrentPageNumber(entriesDoc)).toBeNull();
+  });
+});
+
+describe('detectTotalPages', () => {
+  it('detects total pages from Page X of Y, Showing X of Y pages, and result ranges/counts', () => {
+    const pageOfDoc = makeDoc(`
+      <h1>Results (Page 1 of 4)</h1>
+      <div class="pagination"><button>Next</button></div>
+    `);
+    expect(detectTotalPages(pageOfDoc, 10, true, 1)).toEqual({
+      totalPages: 4,
+      totalItems: null,
+      isExact: true,
+    });
+
+    const showingPagesDoc = makeDoc(`
+      <div class="results-count">Showing 2 of 7 pages</div>
+      <div class="pagination"><button>Next</button></div>
+    `);
+    expect(detectTotalPages(showingPagesDoc, 10, true, 2)).toEqual({
+      totalPages: 7,
+      totalItems: null,
+      isExact: true,
+    });
+
+    const rangeDoc = makeDoc(`
+      <div class="dataTables_info">Showing 1 to 10 of 53 entries</div>
+      <div class="pagination"><button>Next</button></div>
+    `);
+    expect(detectTotalPages(rangeDoc, 10, true, 1)).toEqual({
+      totalPages: 6,
+      totalItems: 53,
+      isExact: true,
+    });
+
+    const standaloneDoc = makeDoc(`
+      <div class="results-count">25 doctors found</div>
+      <div class="pagination"><button>Next</button></div>
+    `);
+    expect(detectTotalPages(standaloneDoc, 10, true, 1)).toEqual({
+      totalPages: 3,
+      totalItems: 25,
+      isExact: true,
+    });
+  });
+
+  it('detects total pages from <select>, Last links, numeric links, !hasNext, and Site Profile override', () => {
+    const selectDoc = makeDoc(`
+      <div class="pagination">
+        <select><option selected>Page 1</option><option>Page 2</option><option>Page 5</option></select>
+        <button>Next</button>
+      </div>
+    `);
+    expect(detectTotalPages(selectDoc, 10, true, 1)).toEqual({
+      totalPages: 5,
+      totalItems: null,
+      isExact: true,
+    });
+
+    const lastLinkDoc = makeDoc(`
+      <div class="pagination">
+        <a href="?page=1">1</a>
+        <a href="?page=2">Next</a>
+        <a href="?page=14">Last</a>
+      </div>
+    `);
+    expect(detectTotalPages(lastLinkDoc, 10, true, 1)).toEqual({
+      totalPages: 14,
+      totalItems: null,
+      isExact: true,
+    });
+
+    const ellipsisNumericDoc = makeDoc(`
+      <div class="pagination">
+        <a href="?page=1">1</a>
+        <a href="?page=2">2</a>
+        <span>...</span>
+        <a href="?page=12">12</a>
+        <a href="?page=2">Next</a>
+      </div>
+    `);
+    expect(detectTotalPages(ellipsisNumericDoc, 10, true, 1)).toEqual({
+      totalPages: 12,
+      totalItems: null,
+      isExact: true,
+    });
+
+    const windowNumericDoc = makeDoc(`
+      <div class="pagination">
+        <a href="?page=1">1</a>
+        <a href="?page=2">2</a>
+        <a href="?page=3">3</a>
+        <a href="?page=2">Next</a>
+      </div>
+    `);
+    expect(detectTotalPages(windowNumericDoc, 10, true, 1)).toEqual({
+      totalPages: 3,
+      totalItems: null,
+      isExact: false,
+    });
+
+    const singleOrLastDoc = makeDoc(`<div>Only 4 doctors here</div>`);
+    expect(detectTotalPages(singleOrLastDoc, 4, false, 3)).toEqual({
+      totalPages: 3,
+      totalItems: null,
+      isExact: true,
+    });
+
+    const profileDoc = makeDoc(`
+      <div class="custom-total">of 18</div>
+      <div class="pagination"><button>Next</button></div>
+    `);
+    const profile: SiteProfile = {
+      id: 'p1',
+      name: 'Custom',
+      enabled: true,
+      hostname: 'example.org',
+      pathPattern: '*',
+      itemSelector: '.card',
+      totalPagesSelector: '.custom-total',
+      detailMode: 'auto',
+      fieldOverrides: {},
+      updatedAt: '',
+    };
+    expect(detectTotalPages(profileDoc, 10, true, 1, profile)).toEqual({
+      totalPages: 18,
+      totalItems: null,
+      isExact: true,
+    });
+
+    const loadMoreUnknownDoc = makeDoc(`
+      <div class="pager"><button>Load More</button></div>
+    `);
+    expect(detectTotalPages(loadMoreUnknownDoc, 10, true, null)).toEqual({
+      totalPages: null,
+      totalItems: null,
+      isExact: false,
+    });
   });
 });

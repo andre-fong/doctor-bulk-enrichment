@@ -292,6 +292,21 @@ export default defineBackground(() => {
     }
   }
 
+  function finishPendingItem(state: JobState, fingerprint: string): void {
+    if (state.currentPageItemCount > 0) {
+      state.currentPageCompletedCount = Math.min(
+        state.currentPageItemCount,
+        state.currentPageCompletedCount + 1
+      );
+    } else {
+      state.currentPageCompletedCount += 1;
+    }
+    if (!state.processedItemKeys.includes(fingerprint)) {
+      state.processedItemKeys.push(fingerprint);
+    }
+    state.pendingItem = null;
+  }
+
   async function saveExtractedOrSkip(
     state: JobState,
     detail: ExtractedDetailPayload | undefined
@@ -333,10 +348,7 @@ export default defineBackground(() => {
       }
     }
 
-    if (!state.processedItemKeys.includes(pending.fingerprint)) {
-      state.processedItemKeys.push(pending.fingerprint);
-    }
-    state.pendingItem = null;
+    finishPendingItem(state, pending.fingerprint);
     await broadcastRecords();
   }
 
@@ -560,6 +572,42 @@ export default defineBackground(() => {
           state.restoreAttempts = 0;
           state.sourceListUrl = scan.summary.url || state.sourceListUrl;
           state.currentPageItemCount = scan.items.length;
+          state.currentPageHasNext = scan.summary.hasNext;
+          state.currentPageCompletedCount = Math.max(0, scan.items.length - unprocessedItems.length);
+          if (
+            state.baselineItemsPerPage === null &&
+            scan.items.length > 0 &&
+            (scan.summary.hasNext || state.currentPage === 1)
+          ) {
+            state.baselineItemsPerPage = scan.items.length;
+          }
+
+          if (!scan.summary.hasNext) {
+            state.detectedTotalPages = state.currentPage;
+            state.totalPagesIsExact = true;
+            state.detectedTotalItems = state.completedPagesItemTotal + scan.items.length;
+          } else if (
+            typeof scan.summary.detectedTotalPages === 'number' &&
+            scan.summary.detectedTotalPages >= 1
+          ) {
+            const candidate = Math.max(state.currentPage, scan.summary.detectedTotalPages);
+            const incomingExact = Boolean(scan.summary.totalPagesIsExact);
+            if (
+              state.detectedTotalPages === null ||
+              incomingExact ||
+              (!state.totalPagesIsExact && candidate > state.detectedTotalPages)
+            ) {
+              state.detectedTotalPages = candidate;
+              state.totalPagesIsExact = incomingExact;
+            }
+            if (
+              typeof scan.summary.detectedTotalItems === 'number' &&
+              scan.summary.detectedTotalItems >= state.completedPagesItemTotal + scan.items.length
+            ) {
+              state.detectedTotalItems = scan.summary.detectedTotalItems;
+            }
+          }
+
           state.lastPageFingerprint = scan.pageFingerprint;
           state.targetPageFingerprint = scan.pageFingerprint;
           state.targetUiPageNumber = scannedActivePage;
@@ -659,10 +707,7 @@ export default defineBackground(() => {
                 reason: `Detail tab failed: ${err instanceof Error ? err.message : 'unknown error'}`,
               });
               state.stats.skippedOrErrors += 1;
-              if (!state.processedItemKeys.includes(item.fingerprint)) {
-                state.processedItemKeys.push(item.fingerprint);
-              }
-              state.pendingItem = null;
+              finishPendingItem(state, item.fingerprint);
               state.phase = 'RUNNING_SCAN_PAGE';
               await broadcastRecords();
               await updateAndBroadcastState(state);
@@ -1003,7 +1048,13 @@ export default defineBackground(() => {
             await nextPageWaiter.wait();
             state = await loadJobState();
             if (abortSignal || !isRunningPhase(state.phase)) break;
+            if (adv.kind !== 'load-more') {
+              state.completedPagesItemTotal += state.currentPageItemCount;
+            }
             state.currentPage += 1;
+            state.currentPageCompletedCount = 0;
+            state.currentPageItemCount = 0;
+            state.currentPageItemIndex = 0;
             state.needsPageRestore = false;
             state.restoreAttempts = 0;
             state.targetPageFingerprint = '';
@@ -1015,7 +1066,13 @@ export default defineBackground(() => {
           nextPageWaiter.cancel();
 
           if (adv.outcome === 'advanced') {
+            if (adv.kind !== 'load-more') {
+              state.completedPagesItemTotal += state.currentPageItemCount;
+            }
             state.currentPage += 1;
+            state.currentPageCompletedCount = 0;
+            state.currentPageItemCount = 0;
+            state.currentPageItemIndex = 0;
             state.needsPageRestore = false;
             state.restoreAttempts = 0;
             state.targetPageFingerprint = '';
@@ -1026,6 +1083,9 @@ export default defineBackground(() => {
           }
 
           // no_control, no_change, or error -> stop gracefully
+          state.detectedTotalPages = state.currentPage;
+          state.totalPagesIsExact = true;
+          state.detectedTotalItems = state.completedPagesItemTotal + state.currentPageItemCount;
           state.phase = 'COMPLETED';
           state.statusMessage =
             adv.outcome === 'no_control'
@@ -1039,7 +1099,11 @@ export default defineBackground(() => {
         if (state.phase === 'RUNNING_WAIT_NEXT_PAGE') {
           // Recovery if SW slept while postback pagination reloaded
           await waitForTabComplete(state.sourceTabId, 12000);
+          state.completedPagesItemTotal += state.currentPageItemCount;
           state.currentPage += 1;
+          state.currentPageCompletedCount = 0;
+          state.currentPageItemCount = 0;
+          state.currentPageItemIndex = 0;
           state.needsPageRestore = false;
           state.restoreAttempts = 0;
           state.targetPageFingerprint = '';
