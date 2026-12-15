@@ -1,4 +1,4 @@
-import { extractCleanText, isElementVisible } from '../dom/traverse';
+import { extractCleanText, isElementVisible, isIconFontElement } from '../dom/traverse';
 import type { KvPair } from '../types/messages';
 import { isFaxLabel, mapLabelToCoreField, normalizeLabel } from './synonyms';
 
@@ -82,6 +82,7 @@ export function extractPrimaryLineText(root: Element): string {
     const elem = node as Element;
     const tag = elem.tagName.toUpperCase();
     if (SKIP_INLINE_TAGS.has(tag)) return;
+    if (isIconFontElement(elem, view)) return;
 
     if (elem !== root) {
       if (isElemHidden(elem)) return;

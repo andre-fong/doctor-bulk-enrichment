@@ -18,7 +18,7 @@ import { extractSummaryRowData } from '../lib/extraction/kv-extractor';
 import { extractEmailsFromText, extractPhonesFromText } from '../lib/extraction/patterns';
 import { OverlayHighlighter } from '../lib/overlay/highlighter';
 import { VisualElementPicker } from '../lib/overlay/picker';
-import { detectBlockState } from '../lib/resilience/block-detector';
+import { detectBlockState, isEmptyOrErrorDetailDocument } from '../lib/resilience/block-detector';
 import type { PageDetectionSummary, PendingItem } from '../lib/types/job';
 import type {
   AdvancePaginationResult,
@@ -58,9 +58,27 @@ function findBackButton(doc: Document): Element | null {
   return null;
 }
 
+function backLinkDropsListQuery(backBtn: Element, expectedListUrl?: string): boolean {
+  if (!expectedListUrl || backBtn.tagName !== 'A') return false;
+  if (backBtn.hasAttribute('onclick') || backBtn.hasAttribute('ng-click')) return false;
+  const rawHref = (backBtn.getAttribute('href') ?? '').trim();
+  if (!rawHref || rawHref.startsWith('#') || /^javascript:/i.test(rawHref)) return false;
+  try {
+    const backUrl = new URL(rawHref, window.location.href);
+    const expectedUrl = new URL(expectedListUrl, window.location.href);
+    if (backUrl.origin !== expectedUrl.origin || backUrl.pathname !== expectedUrl.pathname) {
+      return false;
+    }
+    return Boolean(expectedUrl.search) && backUrl.search !== expectedUrl.search;
+  } catch {
+    return false;
+  }
+}
+
 async function performReturnToList(
   beforeUrl: string,
-  profile?: SiteProfile
+  profile?: SiteProfile,
+  expectedListUrl?: string
 ): Promise<ReturnToListResult> {
   let unloading = false;
   const onUnload = () => {
@@ -70,7 +88,11 @@ async function performReturnToList(
   window.addEventListener('pagehide', onUnload, { once: true });
 
   const backBtn = findBackButton(document);
-  if (backBtn) {
+  if (backBtn && !backLinkDropsListQuery(backBtn, expectedListUrl)) {
+    safeClick(backBtn);
+  } else if (window.history.length > 1 && window.location.href !== beforeUrl) {
+    window.history.back();
+  } else if (backBtn) {
     safeClick(backBtn);
   } else if (window.location.href !== beforeUrl) {
     window.history.back();
@@ -95,6 +117,21 @@ async function performReturnToList(
     return { ok: true, navigating: false };
   }
   return { ok: false, navigating: false };
+}
+
+function getNavigationResponseStatus(): number | undefined {
+  try {
+    const entry = performance.getEntriesByType('navigation')[0] as
+      | (PerformanceNavigationTiming & { responseStatus?: number })
+      | undefined;
+    const status = entry?.responseStatus;
+    if (typeof status === 'number' && status >= 100 && status <= 599) {
+      return status;
+    }
+  } catch {
+    // ignore
+  }
+  return undefined;
 }
 
 function buildDetectionSummary(profile?: SiteProfile): {
@@ -470,12 +507,15 @@ export default defineContentScript({
                 blockDetected,
               };
             }
-            return extractDetailAcrossTabs(document, undefined, message.profile);
+            const detail = await extractDetailAcrossTabs(document, undefined, message.profile);
+            detail.httpStatus = getNavigationResponseStatus();
+            detail.emptyOrErrorPage = isEmptyOrErrorDetailDocument(document);
+            return detail;
           })();
         }
 
         case 'RETURN_TO_LIST': {
-          return performReturnToList('', message.profile);
+          return performReturnToList('', message.profile, message.expectedListUrl);
         }
 
         case 'ADVANCE_PAGINATION': {

@@ -21,6 +21,8 @@ export interface ExtractedDetailPayload {
   emails: string[];
   phones: string[];
   overrideValues: Partial<DoctorCoreFields>;
+  httpStatus?: number;
+  emptyOrErrorPage?: boolean;
   blockDetected?: PauseReason;
 }
 
@@ -81,7 +83,7 @@ export type BgToContentMessage =
   | { type: 'SCAN_RESULT_ITEMS'; profile?: SiteProfile; waitForItemsMs?: number }
   | { type: 'CLICK_RESULT_ITEM'; indexOnPage: number; fingerprint: string; profile?: SiteProfile }
   | { type: 'EXTRACT_DETAIL_PAGE'; profile?: SiteProfile }
-  | { type: 'RETURN_TO_LIST'; profile?: SiteProfile; expectedFingerprint?: string }
+  | { type: 'RETURN_TO_LIST'; profile?: SiteProfile; expectedFingerprint?: string; expectedListUrl?: string }
   | { type: 'ADVANCE_PAGINATION'; profile?: SiteProfile; previousFingerprint: string }
   | {
       type: 'NAVIGATE_TO_PAGE';

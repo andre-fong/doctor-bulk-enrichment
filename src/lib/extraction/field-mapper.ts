@@ -12,7 +12,25 @@ import {
   normalizeSex,
   parseCompositeDegreeText,
 } from './patterns';
-import { isFaxLabel, mapLabelToCoreField, normalizeLabel } from './synonyms';
+import {
+  isClinicalPracticeTypeValue,
+  isFallbackSpecialtyLabel,
+  isFaxLabel,
+  mapLabelToCoreField,
+  normalizeLabel,
+} from './synonyms';
+
+function appendUnmappedField(
+  unmappedFields: Record<string, string>,
+  label: string,
+  value: string
+): void {
+  if (!unmappedFields[label]) {
+    unmappedFields[label] = value;
+  } else if (!unmappedFields[label].toLowerCase().includes(value.toLowerCase())) {
+    unmappedFields[label] = `${unmappedFields[label]}; ${value}`;
+  }
+}
 
 const MULTI_VALUE_FIELDS = new Set<CoreFieldName>([
   'Specialty',
@@ -61,6 +79,7 @@ export function mapKvPairsToFields(params: {
     'Date of license': [],
   };
   const unmappedFields: Record<string, string> = {};
+  const fallbackSpecialtyPairs: KvPair[] = [];
 
   for (const pair of params.pairs) {
     const label = pair.label.trim();
@@ -75,10 +94,10 @@ export function mapKvPairsToFields(params: {
 
     const mapped = mapLabelToCoreField(label);
     if (!mapped) {
-      if (!unmappedFields[label]) {
-        unmappedFields[label] = value;
-      } else if (!unmappedFields[label].toLowerCase().includes(value.toLowerCase())) {
-        unmappedFields[label] = `${unmappedFields[label]}; ${value}`;
+      if (isFallbackSpecialtyLabel(label)) {
+        fallbackSpecialtyPairs.push(pair);
+      } else {
+        appendUnmappedField(unmappedFields, label, value);
       }
       continue;
     }
@@ -120,9 +139,15 @@ export function mapKvPairsToFields(params: {
     }
 
     if (mapped === 'Location of medical degree') {
-      const parsed = parseCompositeDegreeText(value);
-      if (parsed.school) splitAndAddDistinct(buckets['Location of medical degree'], parsed.school);
-      if (parsed.date) splitAndAddDistinct(buckets['Date of medical degree'], parsed.date);
+      const segments = value
+        .split(/\s*;\s*|\n+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      for (const seg of segments) {
+        const parsed = parseCompositeDegreeText(seg);
+        if (parsed.school) splitAndAddDistinct(buckets['Location of medical degree'], parsed.school);
+        if (parsed.date) splitAndAddDistinct(buckets['Date of medical degree'], parsed.date);
+      }
       continue;
     }
 
@@ -139,6 +164,19 @@ export function mapKvPairsToFields(params: {
     }
 
     splitAndAddDistinct(buckets[mapped], value);
+  }
+
+  if (fallbackSpecialtyPairs.length > 0) {
+    const canUseFallback = buckets.Specialty.length === 0;
+    for (const pair of fallbackSpecialtyPairs) {
+      const label = pair.label.trim();
+      const value = pair.value.trim();
+      if (canUseFallback && isClinicalPracticeTypeValue(value)) {
+        splitAndAddDistinct(buckets.Specialty, value);
+      } else {
+        appendUnmappedField(unmappedFields, label, value);
+      }
+    }
   }
 
   // Fallback heading name if no explicit Name label existed

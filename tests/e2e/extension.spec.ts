@@ -611,3 +611,64 @@ test('Mock 7b: Reset-to-page-1 without numeric page links restores via Next step
     await cleanup();
   }
 });
+
+test('Mock 8: CPSBC-style Material Icons stripped + referer-gated detail page fallback to in-page click across pages', async () => {
+  test.setTimeout(60000);
+  const { context, extensionId, cleanup } = await launchWithExtension();
+  try {
+    await fetch(`${baseUrl}/mock-cpsbc/reset`);
+    const { panelPage } = await openMockAndPanel(
+      context,
+      extensionId,
+      `${baseUrl}/mock-cpsbc/search-result`
+    );
+    await expect(panelPage.getByTestId('detection-badge')).toContainText('2 doctors found');
+
+    await configureFastDelays(panelPage, 5);
+    await panelPage.getByTestId('start-btn').click();
+
+    await expect(panelPage.getByTestId('job-phase')).toContainText('COMPLETED', { timeout: 30000 });
+    await expect(panelPage.getByTestId('stat-extracted')).toHaveText('4');
+
+    const csv = await exportAndReadCsv(panelPage);
+    expect(csv.rows).toHaveLength(4);
+    expect(csv.rows.map((r) => r.Name)).toEqual([
+      'Brosseuk, Albert Alexander',
+      'Bonakdar, Hamid Reza',
+      'Boone, Robert Harvey',
+      'Brown, Kathryn Mary',
+    ]);
+    for (const row of csv.rows) {
+      expect(row.Name).not.toContain('arrow_forward');
+    }
+
+    const brosseuk = csv.rows.find((r) => r.Name === 'Brosseuk, Albert Alexander')!;
+    expect(brosseuk.Sex).toBe('Male');
+    expect(brosseuk.Specialty).toBe('Specialty practice - cardiology, internal medicine');
+    expect(brosseuk.Location).toBe('Vancouver, BC');
+    expect(brosseuk['Location of medical degree']).toBe('University of British Columbia');
+    expect(brosseuk['Date of medical degree']).toBe('1968');
+    expect(brosseuk['Phone number']).toBe('604-555-0101');
+    expect(brosseuk['Unmapped Fields (JSON)']).toContain(
+      'Royal College of Physicians and Surgeons of Canada'
+    );
+
+    const brown = csv.rows.find((r) => r.Name === 'Brown, Kathryn Mary')!;
+    expect(brown['Location of medical degree']).toBe('University of Calgary');
+    expect(brown['Date of medical degree']).toBe('2007');
+
+    const statsRes = await fetch(`${baseUrl}/mock-cpsbc/stats`);
+    const stats = (await statsRes.json()) as {
+      rejectedNoReferer: number;
+      acceptedWithReferer: number;
+      page1Loads: number;
+      page2Loads: number;
+    };
+    expect(stats.rejectedNoReferer).toBe(1);
+    expect(stats.acceptedWithReferer).toBe(4);
+    expect(stats.page1Loads).toBeLessThanOrEqual(3);
+    expect(stats.page2Loads).toBeGreaterThanOrEqual(1);
+  } finally {
+    await cleanup();
+  }
+});

@@ -20,6 +20,11 @@ import {
   renderMockCpsoDetail,
   renderMockCpsoList,
 } from './sites/07-cpso-reset';
+import {
+  renderMockCpsbcDetail,
+  renderMockCpsbcList,
+  renderMockCpsbcRejected,
+} from './sites/08-cpsbc-referer';
 
 function readBody(req: http.IncomingMessage): Promise<string> {
   return new Promise((resolve) => {
@@ -34,6 +39,13 @@ export async function startMockServer(port = 0): Promise<{
   baseUrl: string;
   close: () => Promise<void>;
 }> {
+  const cpsbcStats = {
+    rejectedNoReferer: 0,
+    acceptedWithReferer: 0,
+    page1Loads: 0,
+    page2Loads: 0,
+  };
+
   const server = http.createServer(async (req, res) => {
     const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
     const path = reqUrl.pathname;
@@ -153,6 +165,56 @@ export async function startMockServer(port = 0): Promise<{
         await new Promise((r) => setTimeout(r, slowMs));
       }
       res.end(renderMockCpsoDetail(id));
+      return;
+    }
+
+    if (path === '/mock-cpsbc/reset') {
+      cpsbcStats.rejectedNoReferer = 0;
+      cpsbcStats.acceptedWithReferer = 0;
+      cpsbcStats.page1Loads = 0;
+      cpsbcStats.page2Loads = 0;
+      res.end('ok');
+      return;
+    }
+
+    if (path === '/mock-cpsbc/stats') {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(JSON.stringify(cpsbcStats));
+      return;
+    }
+
+    if (path === '/mock-cpsbc/search-result') {
+      res.setHeader('Cache-Control', 'no-store');
+      const page = Number(reqUrl.searchParams.get('pageNumber') ?? '1') || 1;
+      if (page === 1) {
+        cpsbcStats.page1Loads += 1;
+      } else if (page === 2) {
+        cpsbcStats.page2Loads += 1;
+      }
+      res.end(renderMockCpsbcList(page));
+      return;
+    }
+
+    if (path.startsWith('/mock-cpsbc/search-result/')) {
+      res.setHeader('Cache-Control', 'no-store');
+      const referer = typeof req.headers.referer === 'string' ? req.headers.referer : '';
+      const secFetchSite =
+        typeof req.headers['sec-fetch-site'] === 'string' ? req.headers['sec-fetch-site'] : '';
+      const hasValidReferer =
+        referer.startsWith('http://127.0.0.1') &&
+        referer.includes('/mock-cpsbc/search-result') &&
+        secFetchSite === 'same-origin';
+
+      if (!hasValidReferer) {
+        cpsbcStats.rejectedNoReferer += 1;
+        res.statusCode = 400;
+        res.end(renderMockCpsbcRejected());
+        return;
+      }
+
+      cpsbcStats.acceptedWithReferer += 1;
+      const id = path.replace('/mock-cpsbc/search-result/', '').split('/')[0] ?? '';
+      res.end(renderMockCpsbcDetail(id));
       return;
     }
 

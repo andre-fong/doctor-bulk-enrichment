@@ -87,6 +87,7 @@ export interface JobState {
   sourceListUrl: string;
   detailTabId: number | null;
   spawnedTabId: number | null;
+  preferInteractiveDetail: boolean;
   activeProfileId: string | null;
   currentPage: number;
   currentPageItemCount: number;
@@ -123,6 +124,7 @@ export function createInitialJobState(config: JobConfig = { ...DEFAULT_JOB_CONFI
     sourceListUrl: '',
     detailTabId: null,
     spawnedTabId: null,
+    preferInteractiveDetail: false,
     activeProfileId: null,
     currentPage: 0,
     currentPageItemCount: 0,

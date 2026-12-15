@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { extractCleanText } from '@/lib/dom/traverse';
 import { extractDetailAcrossTabs } from '@/lib/extraction/detail-tabs';
 import { mapKvPairsToFields } from '@/lib/extraction/field-mapper';
 import { extractKeyValuePairs, extractSummaryRowData } from '@/lib/extraction/kv-extractor';
@@ -227,5 +228,136 @@ describe('KV extraction & multilingual field mapping', () => {
     const customBox = doc.querySelector('.x-box')!;
     const boxRes = extractSummaryRowData(customBox, [], customBox.querySelector('.x-go'));
     expect(boxRes.headingName).toBe('Dr. Helena Vance');
+  });
+
+  it('strips Material Icons, Material Symbols, custom icon tags, and icon font-family spans from extracted text', () => {
+    const doc = makeDoc(`
+      <div class="result-item">
+        <h5>
+          <a href="/directory/search-result/346560/Brosseuk%2CAlbert">
+            Brosseuk, Albert Alexander <span class="material-icons">arrow_forward</span>
+          </a>
+        </h5>
+        <div class="extra">
+          <span class="material-icons-outlined">verified</span>
+          <span class="material-symbols-outlined">clinical_notes</span>
+          <mat-icon>chevron_right</mat-icon>
+          <span class="material-icons-container">Dr. Valid Name</span>
+        </div>
+      </div>
+    `);
+
+    const link = doc.querySelector('h5 a')!;
+    const card = doc.querySelector('.result-item')!;
+    expect(extractCleanText(link)).toBe('Brosseuk, Albert Alexander');
+    expect(extractSummaryRowData(card, [], link).headingName).toBe('Brosseuk, Albert Alexander');
+
+    const extra = doc.querySelector('.extra')!;
+    expect(extractCleanText(extra)).toBe('Dr. Valid Name');
+    expect(extractCleanText(extra, true)).toBe('Dr. Valid Name');
+
+    const cardWithCustomIcon = makeDoc(`
+      <div class="result-item">
+        <h5><a href="/doc/1">Dr. Priya Nair <span class="material-icons-outlined">arrow_forward</span></a></h5>
+      </div>
+    `);
+    const customLink = cardWithCustomIcon.querySelector('a')!;
+    expect(
+      extractSummaryRowData(cardWithCustomIcon.querySelector('.result-item')!, [], customLink)
+        .headingName
+    ).toBe('Dr. Priya Nair');
+
+    const wrapper = document.createElement('div');
+    wrapper.innerHTML =
+      'Dr. Hannah Brooks <span class="custom-glyph" style="font-family: \'Material Icons\', sans-serif">arrow_forward</span>';
+    document.body.appendChild(wrapper);
+    try {
+      expect(extractCleanText(wrapper)).toBe('Dr. Hannah Brooks');
+      expect(extractSummaryRowData(wrapper, [], wrapper).headingName).toBe('Dr. Hannah Brooks');
+    } finally {
+      wrapper.remove();
+    }
+  });
+
+  it('extracts CPSBC Education and degree + guarded Practice type fallback while leaving Certification unmapped', async () => {
+    const doc = makeDoc(`
+      <main class="profile-detail">
+        <h1 class="directory-profile--name">Abd El Gawad, Nada</h1>
+        <div class="p-4 directory-profile" id="summary">
+          <div class="directory-profile__header"><h3>Summary</h3></div>
+          <div><label><strong>Gender: </strong></label><span>Female</span></div>
+        </div>
+        <div class="p-4 directory-profile" id="registration">
+          <div class="directory-profile__header"><h3>Licence information</h3></div>
+          <div><strong>Licence status: </strong><span>Resigned</span></div>
+          <div><strong>Licence class: </strong><span>Former</span></div>
+          <div><strong>Practice type: </strong><span>Specialty practice - general surgery</span></div>
+          <div><strong>Certification: </strong><span>Royal College of Physicians and Surgeons of Canada</span></div>
+        </div>
+        <div class="p-4 directory-profile" id="education">
+          <div class="directory-profile__header"><h3>Education and degree</h3></div>
+          <div class="directory-profile__degree">
+            <span></span><span>MD</span><span> - 2014</span><span> - University of Toronto</span>
+          </div>
+        </div>
+      </main>
+    `);
+
+    const detail = await extractDetailAcrossTabs(doc);
+    const mapped = mapKvPairsToFields({
+      pairs: detail.pairs,
+      fallbackName: detail.headingName,
+    });
+
+    expect(mapped.core.Name).toBe('Abd El Gawad, Nada');
+    expect(mapped.core.Sex).toBe('Female');
+    expect(mapped.core.Specialty).toBe('Specialty practice - general surgery');
+    expect(mapped.core['Location of medical degree']).toBe('University of Toronto');
+    expect(mapped.core['Date of medical degree']).toBe('2014');
+    expect(mapped.unmappedFields.Certification).toBe(
+      'Royal College of Physicians and Surgeons of Canada'
+    );
+
+    const mbbsMapped = mapKvPairsToFields({
+      pairs: [
+        {
+          label: 'Education and degree',
+          value: 'MB BS - 2001 - University of Leicester',
+          source: 'heading',
+        },
+        {
+          label: 'Practice type',
+          value: 'Specialty practice - general surgery',
+          source: 'strong',
+        },
+      ],
+      fallbackName: 'Adams, Simon Timothy',
+    });
+    expect(mbbsMapped.core['Location of medical degree']).toBe('University of Leicester');
+    expect(mbbsMapped.core['Date of medical degree']).toBe('2001');
+    expect(mbbsMapped.core.Specialty).toBe('Specialty practice - general surgery');
+
+    // Non-clinical Practice type values stay in unmappedFields
+    for (const nonClinical of ['Group practice', 'Solo', 'Hospital-based']) {
+      const res = mapKvPairsToFields({
+        pairs: [{ label: 'Practice type', value: nonClinical, source: 'strong' }],
+        fallbackName: 'Dr. Test',
+      });
+      expect(res.core.Specialty).toBe('');
+      expect(res.unmappedFields['Practice type']).toBe(nonClinical);
+    }
+
+    // Primary Specialty takes precedence over Practice type (even when Specialty appears later)
+    const precedenceRes = mapKvPairsToFields({
+      pairs: [
+        { label: 'Practice type', value: 'Specialty practice - general surgery', source: 'strong' },
+        { label: 'Specialty', value: 'Cardiology', source: 'table' },
+      ],
+      fallbackName: 'Dr. Precedence',
+    });
+    expect(precedenceRes.core.Specialty).toBe('Cardiology');
+    expect(precedenceRes.unmappedFields['Practice type']).toBe(
+      'Specialty practice - general surgery'
+    );
   });
 });

@@ -103,6 +103,10 @@ const FIELD_SYNONYM_RULES: FieldSynonymRule[] = [
       'qualification institution',
       'education',
       'medical education',
+      'education and degree',
+      'education & degree',
+      'education and degrees',
+      'education & degrees',
       'faculté de médecine',
       'école de médecine',
       'université',
@@ -128,6 +132,7 @@ const FIELD_SYNONYM_RULES: FieldSynonymRule[] = [
     patterns: [
       /\b(medical\s+school|school\s+of\s+medicine|alma\s+mater|facult[éà]\s+de|sede\s+di\s+laurea|uddannelsessted|utdanningssted|lärosäte|koulutuspaikka)\b/i,
       /\b(graduating|degree|medical)\s+(institution|university|school|location)\b/i,
+      /^education\s*(?:and|&|\/)\s*degrees?$/i,
     ],
   },
   {
@@ -480,6 +485,33 @@ export function mapLabelToCoreField(rawLabel: string): CoreFieldName | null {
   }
 
   return null;
+}
+
+const FALLBACK_SPECIALTY_LABELS = new Set([
+  'practice type',
+  'type of practice',
+  'types of practice',
+  'type de pratique',
+  'type d exercice',
+  "type d'exercice",
+]);
+
+const NON_SPECIALTY_PRACTICE_TYPE_RE =
+  /^(?:solo|group|private|public|hospital(?:-based)?|clinic(?:-based)?|office(?:-based)?|community|academic|teaching|research|administrative|locum|telehealth|telemedicine|virtual|outpatient|inpatient|full[- ]?time|part[- ]?time|independent|salaried|employed|self[- ]?employed|retired|inactive|non[- ]?clinical|mixed)(?:\s+practice)?$/i;
+
+export function isFallbackSpecialtyLabel(rawLabel: string): boolean {
+  const norm = normalizeLabel(rawLabel);
+  if (!norm) return false;
+  return (
+    FALLBACK_SPECIALTY_LABELS.has(norm) ||
+    FALLBACK_SPECIALTY_LABELS.has(foldDiacritics(norm))
+  );
+}
+
+export function isClinicalPracticeTypeValue(rawValue: string): boolean {
+  const clean = rawValue.replace(/\s+/g, ' ').trim();
+  if (!clean) return false;
+  return !NON_SPECIALTY_PRACTICE_TYPE_RE.test(clean);
 }
 
 export const INNER_TAB_KEYWORDS_RE =

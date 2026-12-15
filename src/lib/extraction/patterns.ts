@@ -209,31 +209,58 @@ export function normalizeDate(raw: string): string {
   return '';
 }
 
+const DEGREE_CREDENTIAL_RE =
+  /^(?:m\.?d\.?|d\.?o\.?|m\.?b\.?,?\s*b\.?s\.?|m\.?b\.?,?\s*b\.?ch\.?(?:\s*b\.?a\.?o\.?)?|m\.?b\.?,?\s*ch\.?b\.?|b\.?m\.?,?\s*b\.?s\.?|b\.?m\.?,?\s*b\.?ch\.?|d\.?m\.?d\.?|d\.?d\.?s\.?|m\.?d\.?,?\s*c\.?m\.?|m\.?d\.?c\.?m\.?|ph\.?d\.?|dr\.?\s*med\.?|cand\.?\s*med\.?|l\.?m\.?c\.?c\.?|f\.?r\.?c\.?p\.?c\.?|f\.?r\.?c\.?s\.?c\.?)$/i;
+
+function cleanDegreeSegment(s: string): string {
+  return s
+    .replace(/^[\s()[\],;|/–—-]+/, '')
+    .replace(/[\s()[\],;|/–—-]+$/, '')
+    .trim();
+}
+
+function pickSchoolAroundDate(beforeRaw: string, afterRaw: string): string {
+  const before = cleanDegreeSegment(beforeRaw);
+  const after = cleanDegreeSegment(afterRaw);
+  if (!before) return after;
+  if (!after) return before;
+  if (DEGREE_CREDENTIAL_RE.test(before) && !DEGREE_CREDENTIAL_RE.test(after)) {
+    return after;
+  }
+  if (DEGREE_CREDENTIAL_RE.test(after) && !DEGREE_CREDENTIAL_RE.test(before)) {
+    return before;
+  }
+  return `${before} - ${after}`;
+}
+
 export function parseCompositeDegreeText(text: string): { school: string; date: string } {
   const clean = text.replace(/\s+/g, ' ').trim();
   if (!clean) return { school: '', date: '' };
 
-  // Extract full date or 4-digit year in parentheses or after separator
+  // Extract full date or 4-digit year in parentheses or after/between separators
   const fullDateMatch = clean.match(
     /\b((?:19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[./-]\d{1,2}[./-](?:19|20)\d{2})\b/
   );
   if (fullDateMatch) {
     const date = normalizeDate(fullDateMatch[1]);
-    const school = clean
-      .replace(fullDateMatch[0], '')
-      .replace(/[()[\],;-]+\s*$/g, '')
-      .replace(/^\s*[()[\],;-]+/g, '')
-      .trim();
-    return { school, date };
+    const idx = fullDateMatch.index ?? 0;
+    const before = clean.slice(0, idx);
+    const after = clean.slice(idx + fullDateMatch[0].length);
+    return { school: pickSchoolAroundDate(before, after), date };
   }
 
-  const yearMatch = clean.match(/(?:\(|,\s*|\s+-\s+|\s+in\s+|\s+)((?:19|20)\d{2})\)?$/);
+  const yearMatch = clean.match(/(?:\(|,\s*|\s+[-–—]\s+|\s+in\s+|\s+)((?:19|20)\d{2})\)?$/);
   if (yearMatch) {
-    const school = clean
-      .slice(0, yearMatch.index)
-      .replace(/[()[\],;-]+\s*$/g, '')
-      .trim();
+    const school = cleanDegreeSegment(clean.slice(0, yearMatch.index));
     return { school, date: yearMatch[1] };
+  }
+
+  const midYearMatch = clean.match(
+    /^(?:(.+?)\s*(?:[-–—|/,]|\())?\s*((?:19|20)\d{2})\s*(?:[-–—|/,]|\))\s*(.+)$/
+  );
+  if (midYearMatch) {
+    const school = pickSchoolAroundDate(midYearMatch[1] ?? '', midYearMatch[3] ?? '');
+    return { school, date: midYearMatch[2] };
   }
 
   return { school: clean, date: '' };

@@ -1,6 +1,7 @@
 import { defineBackground } from 'wxt/sandbox';
 import { browser } from 'wxt/browser';
 import { buildMergedDoctorRecord } from '../lib/extraction/merger';
+import { isDirectDetailLoadInvalid } from '../lib/resilience/block-detector';
 import { sleepWithJitter } from '../lib/resilience/throttle';
 import {
   addSkippedItem,
@@ -422,7 +423,7 @@ export default defineBackground(() => {
     try {
       returnRes = await sendToTab<ReturnToListResult>(
         sourceTabId,
-        { type: 'RETURN_TO_LIST', profile },
+        { type: 'RETURN_TO_LIST', profile, expectedListUrl: state.sourceListUrl || undefined },
         1
       );
     } catch {
@@ -685,8 +686,14 @@ export default defineBackground(() => {
           state.statusMessage = `Page ${state.currentPage}: extracting ${item.summaryData.Name || `item ${item.indexOnPage + 1}`}...`;
           if (!(await commitRunLoopState(state))) break;
 
+          let fellBackFromBackgroundTab = false;
+          const useBackgroundTab =
+            item.triggerKind === 'background-tab' &&
+            Boolean(item.profileUrl) &&
+            (item.preferredMode === 'background-tab' || !state.preferInteractiveDetail);
+
           // Pattern 1: Standard <a href> -> single reusable background tab
-          if (item.triggerKind === 'background-tab' && item.profileUrl) {
+          if (useBackgroundTab && item.profileUrl) {
             try {
               const { tabId: detailTabId, waiter } = await ensureReusableDetailTab(
                 state,
@@ -718,10 +725,20 @@ export default defineBackground(() => {
                 break;
               }
 
-              await saveExtractedOrSkip(state, detail);
-              state.phase = 'RUNNING_SCAN_PAGE';
-              if (!(await commitRunLoopState(state))) break;
-              continue;
+              if (
+                item.preferredMode === 'auto' &&
+                isDirectDetailLoadInvalid(detail, item.profileUrl, item.sourcePageUrl)
+              ) {
+                await closeReusableDetailTab(state);
+                fellBackFromBackgroundTab = true;
+                state.statusMessage = `Page ${state.currentPage}: retrying ${item.summaryData.Name || `item ${item.indexOnPage + 1}`} via in-page link...`;
+                if (!(await commitRunLoopState(state))) break;
+              } else {
+                await saveExtractedOrSkip(state, detail);
+                state.phase = 'RUNNING_SCAN_PAGE';
+                if (!(await commitRunLoopState(state))) break;
+                continue;
+              }
             } catch (err) {
               if (abortSignal) break;
               await addSkippedItem({
@@ -790,6 +807,13 @@ export default defineBackground(() => {
               state.statusMessage = clickRes.detail.blockDetected.message;
               await commitRunLoopState(state);
               break;
+            }
+            if (
+              fellBackFromBackgroundTab &&
+              clickRes.detail &&
+              !isDirectDetailLoadInvalid(clickRes.detail, item.profileUrl, item.sourcePageUrl)
+            ) {
+              state.preferInteractiveDetail = true;
             }
             await saveExtractedOrSkip(state, clickRes.detail);
             if (abortSignal) break;
@@ -865,6 +889,12 @@ export default defineBackground(() => {
               await commitRunLoopState(state);
               break;
             }
+            if (
+              fellBackFromBackgroundTab &&
+              !isDirectDetailLoadInvalid(detail, item.profileUrl, item.sourcePageUrl)
+            ) {
+              state.preferInteractiveDetail = true;
+            }
             await saveExtractedOrSkip(state, detail);
             if (abortSignal) break;
             await returnSourceTabToList(state, sourceTabId, detail.url, profile);
@@ -895,6 +925,13 @@ export default defineBackground(() => {
               state.statusMessage = detail.blockDetected.message;
               await commitRunLoopState(state);
               break;
+            }
+
+            if (
+              fellBackFromBackgroundTab &&
+              !isDirectDetailLoadInvalid(detail, item.profileUrl, item.sourcePageUrl)
+            ) {
+              state.preferInteractiveDetail = true;
             }
 
             await saveExtractedOrSkip(state, detail);

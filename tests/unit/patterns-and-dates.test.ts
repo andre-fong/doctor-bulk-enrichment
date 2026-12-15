@@ -58,5 +58,25 @@ describe('patterns & normalization', () => {
       school: 'Karolinska Institutet',
       date: '2010-06-15',
     });
+    expect(parseCompositeDegreeText('MD - 2014 - University of Toronto')).toEqual({
+      school: 'University of Toronto',
+      date: '2014',
+    });
+    expect(parseCompositeDegreeText('MB BS - 2001 - University of Leicester')).toEqual({
+      school: 'University of Leicester',
+      date: '2001',
+    });
+    expect(parseCompositeDegreeText('2014 - University of Toronto')).toEqual({
+      school: 'University of Toronto',
+      date: '2014',
+    });
+    expect(parseCompositeDegreeText('University of Toronto - 2014 - MD')).toEqual({
+      school: 'University of Toronto',
+      date: '2014',
+    });
+    expect(parseCompositeDegreeText('MD - 2014-06-15 - University of Toronto')).toEqual({
+      school: 'University of Toronto',
+      date: '2014-06-15',
+    });
   });
 });

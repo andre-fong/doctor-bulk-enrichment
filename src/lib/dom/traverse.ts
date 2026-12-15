@@ -215,6 +215,32 @@ export function isInExcludedChrome(el: Element): boolean {
 }
 
 const SKIP_TEXT_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG']);
+const ICON_FONT_TAGS = new Set(['MAT-ICON', 'MD-ICON', 'V-ICON', 'Q-ICON']);
+const ICON_FONT_CLASS_RE =
+  /(?:^|\s)(?:material-icons(?:-(?:outlined|round|sharp|two-tone))?|material-symbols(?:-(?:outlined|rounded|sharp))?|mat-icon|v-icon|q-icon)(?=\s|$)/i;
+const ICON_FONT_FAMILY_RE =
+  /^(?:material\s+(?:icons|symbols)(?:\s+(?:outlined|round|rounded|sharp|two\s*tone))?|google\s+symbols|font\s*awesome(?:\s+\d+)?(?:\s+(?:free|pro|brands|solid|regular|duotone|sharp))?|icomoon|glyphicons(?:\s+halflings)?|dashicons|ionicons|bootstrap-icons|remixicon|tabler-icons|boxicons|feather)$/i;
+
+export function isIconFontElement(
+  elem: Element,
+  view?: Window | null,
+  computedStyle?: CSSStyleDeclaration | null
+): boolean {
+  if (ICON_FONT_TAGS.has(elem.tagName.toUpperCase())) return true;
+  const cls = elem.getAttribute('class');
+  if (cls && ICON_FONT_CLASS_RE.test(cls)) return true;
+  if (elem.childElementCount === 0) {
+    const style =
+      computedStyle ??
+      (view && typeof view.getComputedStyle === 'function' ? view.getComputedStyle(elem) : null);
+    const rawFont = style?.fontFamily;
+    if (rawFont) {
+      const primary = rawFont.split(',')[0]?.trim().replace(/^["']|["']$/g, '').trim() ?? '';
+      if (primary && ICON_FONT_FAMILY_RE.test(primary)) return true;
+    }
+  }
+  return false;
+}
 
 export function extractCleanText(el: Element, includeHidden = false): string {
   const parts: string[] = [];
@@ -230,6 +256,12 @@ export function extractCleanText(el: Element, includeHidden = false): string {
     if (node.nodeType !== 1 /* ELEMENT_NODE */) return;
     const elem = node as Element;
     if (SKIP_TEXT_TAGS.has(elem.tagName.toUpperCase())) return;
+    if (isIconFontElement(elem, null)) return;
+
+    let computedStyle: CSSStyleDeclaration | null = null;
+    if (view && typeof view.getComputedStyle === 'function' && (!includeHidden || elem.childElementCount === 0)) {
+      computedStyle = view.getComputedStyle(elem);
+    }
 
     if (!includeHidden) {
       if (elem.hasAttribute('hidden')) return;
@@ -237,11 +269,12 @@ export function extractCleanText(el: Element, includeHidden = false): string {
       if (/\bdisplay\s*:\s*none\b/i.test(inline) || /\bvisibility\s*:\s*hidden\b/i.test(inline)) {
         return;
       }
-      if (view && typeof view.getComputedStyle === 'function') {
-        const st = view.getComputedStyle(elem);
-        if (st.display === 'none' || st.visibility === 'hidden') return;
+      if (computedStyle && (computedStyle.display === 'none' || computedStyle.visibility === 'hidden')) {
+        return;
       }
     }
+
+    if (isIconFontElement(elem, view, computedStyle)) return;
 
     if (elem.shadowRoot) {
       for (const child of elem.shadowRoot.childNodes) {
