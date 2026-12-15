@@ -3,6 +3,10 @@ import { defineConfig } from 'wxt';
 export default defineConfig({
   srcDir: 'src',
   modules: ['@wxt-dev/module-react'],
+  zip: {
+    exclude: ['api', 'api/**', 'vercel.json', 'public', 'public/**'],
+    excludeSources: ['api', 'api/**', 'vercel.json', 'public', 'public/**'],
+  },
   manifest: ({ browser }) => {
     const isFirefox = browser === 'firefox';
 

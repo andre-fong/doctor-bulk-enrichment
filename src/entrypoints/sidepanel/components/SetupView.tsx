@@ -33,6 +33,7 @@ interface SetupViewProps {
   onRequestHostAccess: () => void;
   onStart: () => void;
   onViewCompleted?: () => void;
+  onOpenBugReport: () => void;
 }
 
 const CONTAINER_LABELS: Record<PageDetectionSummary['containerType'], string> = {
@@ -71,6 +72,7 @@ export function SetupView({
   onRequestHostAccess,
   onStart,
   onViewCompleted,
+  onOpenBugReport,
 }: SetupViewProps) {
   const [scanSpinKey, setScanSpinKey] = useState(0);
   const [isStartHovered, setIsStartHovered] = useState(false);
@@ -404,7 +406,7 @@ export function SetupView({
       </motion.main>
 
       {/* Primary Action Footer: AI Rainbow Hover Outline + Shared Layout Morph into Blob */}
-      <footer id="setup-footer" className="pt-gutter-sm">
+      <footer id="setup-footer" className="pt-gutter-sm flex flex-col items-center gap-gutter-sm">
         <motion.div
           layoutId="extractor-core-blob"
           transition={SPRING_TRANSITION}
@@ -439,6 +441,15 @@ export function SetupView({
             </motion.button>
           </div>
         </motion.div>
+
+        <button
+          type="button"
+          data-testid="report-bug-link"
+          onClick={onOpenBugReport}
+          className="font-label text-label-sm text-light-outline hover:text-light-primary hover:underline transition-colors cursor-pointer py-0.5"
+        >
+          Report a bug
+        </button>
       </footer>
     </div>
   );

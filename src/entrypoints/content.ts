@@ -19,6 +19,7 @@ import { extractEmailsFromText, extractPhonesFromText } from '../lib/extraction/
 import { OverlayHighlighter } from '../lib/overlay/highlighter';
 import { VisualElementPicker } from '../lib/overlay/picker';
 import { detectBlockState, isEmptyOrErrorDetailDocument } from '../lib/resilience/block-detector';
+import { installGlobalErrorCapture } from '../lib/storage/error-log';
 import type { PageDetectionSummary, PendingItem } from '../lib/types/job';
 import type {
   AdvancePaginationResult,
@@ -329,6 +330,22 @@ export default defineContentScript({
     const g = globalThis as unknown as { __mdeContentInitialized?: boolean };
     if (g.__mdeContentInitialized) return;
     g.__mdeContentInitialized = true;
+
+    const runtimeWithUrl = browser.runtime as unknown as {
+      getURL?: (path: string) => string;
+    };
+    const extensionOriginPrefix =
+      typeof runtimeWithUrl.getURL === 'function'
+        ? runtimeWithUrl.getURL('/')
+        : '';
+
+    installGlobalErrorCapture('content', {
+      filterExtensionOrigin: true,
+      extensionOriginPrefix,
+      onEntry: (entry) => {
+        browser.runtime.sendMessage({ type: 'RECORD_RUNTIME_ERROR', entry }).catch(() => {});
+      },
+    });
 
     const highlighter = new OverlayHighlighter();
     const picker = new VisualElementPicker();

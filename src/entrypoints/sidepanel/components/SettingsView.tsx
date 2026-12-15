@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { ArrowLeft, Check, Download, Plus, Terminal, Trash2, Upload } from 'lucide-react';
+import { ArrowLeft, Check, ChevronRight, Download, Flag, Plus, Terminal, Trash2, Upload } from 'lucide-react';
 import { motion } from 'motion/react';
 import type { JobConfig } from '../../../lib/types/job';
 import type { DetailMode, SiteProfile } from '../../../lib/types/profile';
@@ -16,6 +16,7 @@ interface SettingsViewProps {
   onSaveProfile: (profile: SiteProfile) => void;
   onDeleteProfile: (profileId: string) => void;
   onImportProfiles: (profiles: SiteProfile[]) => void;
+  onOpenBugReport: () => void;
 }
 
 export function SettingsView({
@@ -30,6 +31,7 @@ export function SettingsView({
   onSaveProfile,
   onDeleteProfile,
   onImportProfiles,
+  onOpenBugReport,
 }: SettingsViewProps) {
   const [minDelayMs, setMinDelayMs] = useState(config.minDelayMs);
   const [maxDelayMs, setMaxDelayMs] = useState(config.maxDelayMs);
@@ -457,6 +459,36 @@ export function SettingsView({
               </ul>
             )}
           </article>
+        </section>
+
+        {/* Support */}
+        <section aria-label="Support" className="flex flex-col gap-gutter-sm">
+          <h2 className="font-label text-label-md text-light-on-surface-variant px-gutter-xs">
+            Support
+          </h2>
+          <button
+            type="button"
+            data-testid="report-bug-link"
+            onClick={onOpenBugReport}
+            className="group w-full text-left rounded-lg bg-light-surface-container-lowest/95 border border-light-outline-variant/80 p-gutter-md flex items-center gap-gutter-md hover:border-light-primary/60 hover:shadow-[0_6px_20px_-10px_rgba(7,100,83,0.16)] transition-all duration-state-change ease-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
+          >
+            <span
+              className="w-9 h-9 rounded-md bg-light-surface-container-low text-light-primary flex items-center justify-center shrink-0"
+              aria-hidden="true"
+            >
+              <Flag className="w-[17px] h-[17px]" />
+            </span>
+            <div className="flex-1 min-w-0">
+              <p className="font-title text-title-md text-light-on-surface">Report a bug</p>
+              <p className="font-body text-body-sm text-light-on-surface-variant truncate">
+                Send feedback or an issue to GitHub
+              </p>
+            </div>
+            <ChevronRight
+              className="w-[18px] h-[18px] text-light-on-surface-variant group-hover:text-light-primary group-hover:translate-x-0.5 transition-all shrink-0"
+              aria-hidden="true"
+            />
+          </button>
         </section>
       </main>
 

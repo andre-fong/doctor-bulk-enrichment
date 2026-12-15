@@ -41,6 +41,8 @@ npm run typecheck      # WXT prepare + TypeScript check
 npm run test:unit      # Vitest unit tests (7 suites)
 npm run build          # Production Chrome MV3 bundle -> .output/chrome-mv3
 npm run build:firefox  # Production Firefox MV3 bundle -> .output/firefox-mv3
+npm run zip            # Production Chrome MV3 zip -> .output/*.zip
+npm run zip:firefox    # Production Firefox MV3 zip + sources zip -> .output/*.zip
 npm run mock-server    # Standalone local mock directories at http://127.0.0.1:4173
 npm run test:e2e       # Playwright Chrome MV3 E2E suite across all mock directories
 ```
@@ -86,3 +88,17 @@ npm run test:e2e       # Playwright Chrome MV3 E2E suite across all mock directo
    - Pick the detail opening mode and click **Save Profile**.
 3. On any profile detail page, click **Pick Detail Fields** to override the detail container or individual target fields.
 4. Manage, edit, import, or export profiles as JSON under the **Site Profiles** tab.
+
+---
+
+## Bug Report Endpoint (Vercel)
+
+In-extension bug reports are submitted to [api/report-bug.js](api/report-bug.js), which creates a labeled (`bug-report`) GitHub issue. The repository root deploys directly to Vercel using [vercel.json](vercel.json) (without running extension builds), and `api/` and `vercel.json` are excluded from all extension builds and zips via [wxt.config.ts](wxt.config.ts).
+
+Configure these environment variables in your Vercel project settings:
+
+- `GITHUB_TOKEN` (required) — GitHub personal access token with `Issues: Read and write` permission on the target repository (a fine-grained PAT is recommended).
+- `GITHUB_REPO` (optional) — Target repository in `owner/repo` format (defaults to `andre-fong/doctor-bulk-enrichment`).
+- `ALLOWED_ORIGINS` (optional) — Comma-separated list of allowed CORS origins (defaults to `chrome-extension://*` and `moz-extension://*`).
+
+After deploying to Vercel, update `BUG_REPORT_ENDPOINT` in [src/lib/config/bug-report.ts](src/lib/config/bug-report.ts) and rebuild the extension (`npm run build` / `npm run build:firefox`).

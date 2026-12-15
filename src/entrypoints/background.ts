@@ -10,6 +10,12 @@ import {
   getAllSkippedItems,
   upsertRecord,
 } from '../lib/storage/db';
+import {
+  formatErrorEntry,
+  getRecentErrors,
+  installGlobalErrorCapture,
+  recordRecentError,
+} from '../lib/storage/error-log';
 import { matchSiteProfile } from '../lib/storage/profile-matcher';
 import {
   deleteProfile,
@@ -35,10 +41,13 @@ import type {
   ScanItemsResult,
 } from '../lib/types/messages';
 import type { SiteProfile } from '../lib/types/profile';
+import type { SkippedItem } from '../lib/types/schema';
 
 const WATCHDOG_ALARM = 'mde-job-watchdog';
 
 export default defineBackground(() => {
+  installGlobalErrorCapture('background');
+
   // Wire native Side Panel (Chrome) and Sidebar Action (Firefox)
   const chromeGlobal = (globalThis as unknown as {
     chrome?: { sidePanel?: { setPanelBehavior: (opts: { openPanelOnActionClick: boolean }) => Promise<void> } };
@@ -74,6 +83,13 @@ export default defineBackground(() => {
   async function broadcastRecords(): Promise<void> {
     const [records, skipped] = await Promise.all([getAllRecords(), getAllSkippedItems()]);
     await broadcast({ type: 'RECORDS_UPDATED', records, skipped });
+  }
+
+  async function recordSkippedItem(item: SkippedItem): Promise<void> {
+    await addSkippedItem(item);
+    void recordRecentError(
+      formatErrorEntry('extraction', `page ${item.pageNumber}: ${item.reason}`, item.timestamp)
+    );
   }
 
   async function updateAndBroadcastState(state: JobState): Promise<JobState> {
@@ -327,7 +343,7 @@ export default defineBackground(() => {
     });
 
     if (!record.core.Name.trim()) {
-      await addSkippedItem({
+      await recordSkippedItem({
         id: `skip_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         timestamp: new Date().toISOString(),
         pageNumber: state.currentPage,
@@ -741,7 +757,7 @@ export default defineBackground(() => {
               }
             } catch (err) {
               if (abortSignal) break;
-              await addSkippedItem({
+              await recordSkippedItem({
                 id: `skip_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
                 timestamp: new Date().toISOString(),
                 pageNumber: state.currentPage,
@@ -1246,6 +1262,14 @@ export default defineBackground(() => {
 
       case 'GET_PROFILES':
         return loadProfiles();
+
+      case 'GET_RECENT_ERRORS':
+        return getRecentErrors();
+
+      case 'RECORD_RUNTIME_ERROR':
+        return typeof msg.entry === 'string' && msg.entry.trim()
+          ? recordRecentError(msg.entry).then(() => ({ ok: true }))
+          : Promise.resolve({ ok: false });
 
       case 'UPDATE_CONFIG':
         return (async () => {

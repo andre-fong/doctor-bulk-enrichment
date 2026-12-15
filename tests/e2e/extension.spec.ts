@@ -702,3 +702,152 @@ test('Start button disables rainbow hover and click feedback when no valid list 
     await cleanup();
   }
 });
+
+test('Bug report UI validates, attaches telemetry/errors, includes honeypot, and shows vague confirmation', async () => {
+  const { context, extensionId, cleanup } = await launchWithExtension();
+  try {
+    const mockUrl = `${baseUrl}/mock-table`;
+    const { panelPage } = await openMockAndPanel(context, extensionId, mockUrl);
+    await expect(panelPage.getByTestId('detection-badge')).toContainText('doctors found');
+
+    // Trigger a synthetic console error inside the panel to verify recentErrors telemetry
+    await panelPage.evaluate(() => {
+      console.error('synthetic-panel-bug-error');
+    });
+
+    const captured: { payload: Record<string, unknown> | null } = { payload: null };
+    await panelPage.route('https://your-vercel-app.vercel.app/api/report-bug', async (route) => {
+      captured.payload = JSON.parse(route.request().postData() || '{}') as Record<string, unknown>;
+      await route.fulfill({
+        status: 201,
+        headers: {
+          'content-type': 'application/json',
+          'access-control-allow-origin': '*',
+        },
+        body: JSON.stringify({
+          success: true,
+          issueNumber: 42,
+          issueUrl: 'https://github.com/andre-fong/doctor-bulk-enrichment/issues/42',
+        }),
+      });
+    });
+
+    await panelPage.getByTestId('report-bug-link').click();
+    await expect(panelPage.getByTestId('bug-report-url')).toHaveValue(mockUrl);
+
+    // Verify off-screen honeypot attributes and position
+    const honeypot = panelPage.getByTestId('bug-report-honeypot');
+    await expect(honeypot).toHaveAttribute('name', 'website');
+    await expect(honeypot).toHaveAttribute('tabindex', '-1');
+    await expect(honeypot).toHaveAttribute('aria-hidden', 'true');
+    await expect(honeypot).toHaveAttribute('autocomplete', 'off');
+    const honeypotLeft = await honeypot.evaluate((el) => el.getBoundingClientRect().left);
+    expect(honeypotLeft).toBeLessThanOrEqual(-9000);
+
+    // Verify recent errors disclosure contains our synthetic error
+    const errorsDetails = panelPage.getByTestId('bug-report-errors-details');
+    await expect(errorsDetails).toContainText('recent extension error');
+    await errorsDetails.locator('summary').click();
+    await expect(panelPage.getByTestId('bug-report-errors-preview')).toContainText(
+      'synthetic-panel-bug-error'
+    );
+
+    // Client-side validation rejects too-short description without sending network request
+    await panelPage.getByTestId('bug-report-description').fill('too short');
+    await panelPage.getByTestId('bug-report-submit-btn').click();
+    await expect(panelPage.getByTestId('bug-report-description-error')).toContainText(
+      'at least 10 characters'
+    );
+    expect(captured.payload).toBeNull();
+
+    // Valid submit sends expected payload and renders vague confirmation + GitHub link
+    const descriptionText = 'Next page pagination button fails on directory search results.';
+    await panelPage.getByTestId('bug-report-description').fill(descriptionText);
+    await panelPage.getByTestId('bug-report-submit-btn').click();
+
+    const successEl = panelPage.getByTestId('bug-report-success');
+    await expect(successEl).toContainText('Thanks for the report');
+    await expect(successEl).not.toContainText('42');
+
+    const issueLink = panelPage.getByTestId('bug-report-issue-link');
+    await expect(issueLink).toHaveAttribute(
+      'href',
+      'https://github.com/andre-fong/doctor-bulk-enrichment/issues/42'
+    );
+
+    expect(captured.payload).not.toBeNull();
+    expect(captured.payload).toMatchObject({
+      url: mockUrl,
+      description: descriptionText,
+      extensionVersion: '1.0.0',
+      website: '',
+    });
+    expect(typeof captured.payload?.userAgent).toBe('string');
+    expect((captured.payload?.userAgent as string).length).toBeGreaterThan(0);
+    expect(
+      (captured.payload?.recentErrors as string[]).some((e) =>
+        e.includes('synthetic-panel-bug-error')
+      )
+    ).toBe(true);
+
+    await panelPage.getByTestId('bug-report-done-btn').click();
+    await expect(panelPage.getByTestId('start-btn')).toBeVisible();
+  } finally {
+    await cleanup();
+  }
+});
+
+test('Bug report UI surfaces 429 rate-limit message while preserving user input', async () => {
+  const { context, extensionId, cleanup } = await launchWithExtension();
+  try {
+    const { panelPage } = await openMockAndPanel(context, extensionId, `${baseUrl}/mock-table`);
+    await panelPage.route('https://your-vercel-app.vercel.app/api/report-bug', async (route) => {
+      await route.fulfill({
+        status: 429,
+        headers: {
+          'content-type': 'application/json',
+          'access-control-allow-origin': '*',
+          'retry-after': '900',
+        },
+        body: JSON.stringify({
+          error: 'Too many bug reports submitted. Please try again later.',
+        }),
+      });
+    });
+
+    await panelPage.getByTestId('report-bug-link').click();
+    const typed = 'Extractor stops mid-way on page 3 when detail opens in a new tab.';
+    await panelPage.getByTestId('bug-report-description').fill(typed);
+    await panelPage.getByTestId('bug-report-submit-btn').click();
+
+    await expect(panelPage.getByTestId('bug-report-error')).toHaveText(
+      'Too many bug reports submitted. Please try again later.'
+    );
+    await expect(panelPage.getByTestId('bug-report-description')).toHaveValue(typed);
+  } finally {
+    await cleanup();
+  }
+});
+
+test('Bug report preserves unsaved Settings edits and does not leak background tab URLs', async () => {
+  const { context, extensionId, cleanup } = await launchWithExtension();
+  try {
+    // Part 1: Unsaved Settings state preserved when opening and closing bug report
+    const { panelPage } = await openMockAndPanel(context, extensionId, `${baseUrl}/mock-table`);
+    await panelPage.getByTestId('open-settings-btn').click();
+    await panelPage.getByTestId('min-delay-input').fill('1234');
+    await panelPage.getByTestId('report-bug-link').click();
+    await expect(panelPage.getByTestId('bug-report-submit-btn')).toBeVisible();
+    await panelPage.getByTestId('bug-report-back-btn').click();
+    await expect(panelPage.getByTestId('min-delay-input')).toHaveValue('1234');
+
+    // Part 2: No background-tab URL leak when active tab is chrome-extension://
+    const standalonePanel = await context.newPage();
+    await standalonePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
+    await standalonePanel.bringToFront();
+    await standalonePanel.getByTestId('report-bug-link').click();
+    await expect(standalonePanel.getByTestId('bug-report-url')).toHaveValue('');
+  } finally {
+    await cleanup();
+  }
+});

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LayoutGroup, MotionConfig } from 'motion/react';
 import { browser } from 'wxt/browser';
 import { serializeRecordsToCsv } from '../../lib/export/csv';
+import { isHttpUrl } from '../../lib/bug-report/client';
+import { getRecentErrors } from '../../lib/storage/error-log';
 import {
   createInitialJobState,
   DEFAULT_JOB_CONFIG,
@@ -13,6 +15,7 @@ import {
 import type { BgBroadcastMessage, PickerMode } from '../../lib/types/messages';
 import type { SiteProfile } from '../../lib/types/profile';
 import type { DoctorRecord, SkippedItem } from '../../lib/types/schema';
+import { BugReportView } from './components/BugReportView';
 import { CompletedView } from './components/CompletedView';
 import { ExtractingView, type PendingOrbitSlot } from './components/ExtractingView';
 import { SettingsView } from './components/SettingsView';
@@ -68,6 +71,23 @@ async function resolveTargetTab(): Promise<{ id: number; url: string } | null> {
     : null;
 }
 
+async function resolveActiveTabHttpUrl(): Promise<string> {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const explicitId = params.get('tabId');
+    if (explicitId && /^\d+$/.test(explicitId)) {
+      const tab = await browser.tabs.get(Number(explicitId));
+      return tab.url && isHttpUrl(tab.url) ? tab.url : '';
+    }
+
+    const tabs = await browser.tabs.query({ active: true, lastFocusedWindow: true });
+    const activeUrl = tabs[0]?.url;
+    return activeUrl && isHttpUrl(activeUrl) ? activeUrl : '';
+  } catch {
+    return '';
+  }
+}
+
 export default function App() {
   const [tabInfo, setTabInfo] = useState<{ id: number; url: string } | null>(null);
   const [state, setState] = useState<JobState>(() => createInitialJobState());
@@ -83,6 +103,9 @@ export default function App() {
   const [debugMode, setDebugMode] = useState<boolean>(readInitialDebugMode);
   const [viewOverride, setViewOverride] = useState<'setup' | 'completed' | 'settings' | null>(null);
   const [settingsReturnView, setSettingsReturnView] = useState<'setup' | 'extracting' | 'completed'>('setup');
+  const [bugReportOpen, setBugReportOpen] = useState(false);
+  const [bugReportInitialUrl, setBugReportInitialUrl] = useState('');
+  const [bugReportErrors, setBugReportErrors] = useState<string[]>([]);
 
   // Orbital wave animation state driven by real background extraction events
   const [activeWaves, setActiveWaves] = useState<ActiveOrbitWave[]>([]);
@@ -100,6 +123,7 @@ export default function App() {
   const cleanupTimersRef = useRef<number[]>([]);
   const scheduledRemovalIdsRef = useRef<Set<string>>(new Set());
   const completedPendingFingerprintsRef = useRef<Set<string>>(new Set());
+  const openingBugReportRef = useRef(false);
 
   useEffect(() => {
     tabInfoRef.current = tabInfo;
@@ -511,6 +535,24 @@ export default function App() {
     setViewOverride('settings');
   };
 
+  const openBugReport = useCallback(async () => {
+    if (openingBugReportRef.current) return;
+    openingBugReportRef.current = true;
+    try {
+      const [url, errs] = await Promise.all([
+        resolveActiveTabHttpUrl(),
+        (browser.runtime.sendMessage({ type: 'GET_RECENT_ERRORS' }) as Promise<string[]>).catch(
+          () => getRecentErrors()
+        ),
+      ]);
+      setBugReportInitialUrl(url);
+      setBugReportErrors(Array.isArray(errs) ? errs : []);
+      setBugReportOpen(true);
+    } finally {
+      openingBugReportRef.current = false;
+    }
+  }, []);
+
   const userCap = config.allPages ? Math.max(1, config.allPagesCap) : Math.max(1, config.maxPages);
   const currentPage = Math.max(1, state.currentPage);
   const pageTotalCount = Math.max(state.currentPageItemCount, pageScannedCount);
@@ -731,99 +773,113 @@ export default function App() {
     <MotionConfig reducedMotion="user">
       <LayoutGroup id="medical-extractor-shell">
         <div className="extension-shell min-h-screen w-full flex flex-col p-page-margin relative overflow-x-hidden">
-          {activeView === 'settings' && (
-            <SettingsView
-              config={config}
-              debugMode={debugMode}
-              siteProfileLabel={siteProfileDisplay}
-              hasMatchedProfile={Boolean(matchedProfile)}
-              profiles={profiles}
-              currentHostname={hostname}
-              onBack={() =>
-                setViewOverride(settingsReturnView === 'extracting' ? null : settingsReturnView)
-              }
-              onSave={(nextConfig, nextDebug) => void handleSaveSettings(nextConfig, nextDebug)}
-              onSaveProfile={(profile) =>
-                void browser.runtime.sendMessage({ type: 'SAVE_PROFILE', profile })
-              }
-              onDeleteProfile={(profileId) =>
-                void browser.runtime.sendMessage({ type: 'DELETE_PROFILE', profileId })
-              }
-              onImportProfiles={(imported) =>
-                void browser.runtime.sendMessage({ type: 'IMPORT_PROFILES', profiles: imported })
-              }
-            />
-          )}
+          <div className={bugReportOpen ? 'hidden' : 'flex-1 flex flex-col'}>
+            {activeView === 'settings' && (
+              <SettingsView
+                config={config}
+                debugMode={debugMode}
+                siteProfileLabel={siteProfileDisplay}
+                hasMatchedProfile={Boolean(matchedProfile)}
+                profiles={profiles}
+                currentHostname={hostname}
+                onBack={() =>
+                  setViewOverride(settingsReturnView === 'extracting' ? null : settingsReturnView)
+                }
+                onSave={(nextConfig, nextDebug) => void handleSaveSettings(nextConfig, nextDebug)}
+                onSaveProfile={(profile) =>
+                  void browser.runtime.sendMessage({ type: 'SAVE_PROFILE', profile })
+                }
+                onDeleteProfile={(profileId) =>
+                  void browser.runtime.sendMessage({ type: 'DELETE_PROFILE', profileId })
+                }
+                onImportProfiles={(imported) =>
+                  void browser.runtime.sendMessage({ type: 'IMPORT_PROFILES', profiles: imported })
+                }
+                onOpenBugReport={() => void openBugReport()}
+              />
+            )}
 
-          {activeView === 'extracting' && (
-            <ExtractingView
-              siteProfile={siteProfileDisplay}
-              jobPhase={state.phase}
-              pauseReason={state.pauseReason}
-              debugMode={debugMode}
-              onToggleDebug={handleToggleDebug}
-              activeWaves={activeWaves}
-              pendingSlot={pendingSlot}
-              currentWaveIndex={currentWaveIndex}
-              totalWavesOnPage={totalWavesOnPage}
-              pageCompletedCount={pageCompletedCount}
-              pageTotalCount={pageTotalCount}
-              isLaunching={isLaunching}
-              totalSaved={records.length}
-              currentPage={currentPage}
-              targetPages={effectiveTargetPages}
-              userCap={userCap}
-              isIndeterminate={isIndeterminate}
-              progressPercent={progressPercent}
-              statusTitle={statusTitle}
-              statusSub={statusSub}
-              statusMessage={state.statusMessage}
-              warningsCount={state.stats.warningsCount}
-              skippedCount={skipped.length}
-              minDelayMs={config.minDelayMs}
-              maxDelayMs={config.maxDelayMs}
-              activeSelector={activeSelectorDisplay}
-              onPause={() => void browser.runtime.sendMessage({ type: 'PAUSE_JOB' })}
-              onResume={() => void browser.runtime.sendMessage({ type: 'RESUME_JOB' })}
-              onStop={() => void browser.runtime.sendMessage({ type: 'STOP_JOB' })}
-              onOpenSettings={() => openSettingsFrom('extracting')}
-            />
-          )}
+            {activeView === 'extracting' && (
+              <ExtractingView
+                siteProfile={siteProfileDisplay}
+                jobPhase={state.phase}
+                pauseReason={state.pauseReason}
+                debugMode={debugMode}
+                onToggleDebug={handleToggleDebug}
+                activeWaves={activeWaves}
+                pendingSlot={pendingSlot}
+                currentWaveIndex={currentWaveIndex}
+                totalWavesOnPage={totalWavesOnPage}
+                pageCompletedCount={pageCompletedCount}
+                pageTotalCount={pageTotalCount}
+                isLaunching={isLaunching}
+                totalSaved={records.length}
+                currentPage={currentPage}
+                targetPages={effectiveTargetPages}
+                userCap={userCap}
+                isIndeterminate={isIndeterminate}
+                progressPercent={progressPercent}
+                statusTitle={statusTitle}
+                statusSub={statusSub}
+                statusMessage={state.statusMessage}
+                warningsCount={state.stats.warningsCount}
+                skippedCount={skipped.length}
+                minDelayMs={config.minDelayMs}
+                maxDelayMs={config.maxDelayMs}
+                activeSelector={activeSelectorDisplay}
+                onPause={() => void browser.runtime.sendMessage({ type: 'PAUSE_JOB' })}
+                onResume={() => void browser.runtime.sendMessage({ type: 'RESUME_JOB' })}
+                onStop={() => void browser.runtime.sendMessage({ type: 'STOP_JOB' })}
+                onOpenSettings={() => openSettingsFrom('extracting')}
+                onOpenBugReport={() => void openBugReport()}
+              />
+            )}
 
-          {activeView === 'completed' && (
-            <CompletedView
-              siteProfile={siteProfileDisplay}
-              jobPhase={state.phase}
-              records={records}
-              skipped={skipped}
-              pagesScanned={Math.max(1, state.currentPage)}
-              warningsCount={state.stats.warningsCount}
-              onExportCsv={handleExportCsv}
-              onAddMore={() => setViewOverride('setup')}
-              onClear={() => void handleClearSession()}
-            />
-          )}
+            {activeView === 'completed' && (
+              <CompletedView
+                siteProfile={siteProfileDisplay}
+                jobPhase={state.phase}
+                records={records}
+                skipped={skipped}
+                pagesScanned={Math.max(1, state.currentPage)}
+                warningsCount={state.stats.warningsCount}
+                onExportCsv={handleExportCsv}
+                onAddMore={() => setViewOverride('setup')}
+                onClear={() => void handleClearSession()}
+                onOpenBugReport={() => void openBugReport()}
+              />
+            )}
 
-          {activeView === 'setup' && (
-            <SetupView
-              siteProfile={siteProfileDisplay}
-              hostname={hostname}
-              summary={summary}
-              scanning={scanning}
-              isHighlighted={highlightEnabled}
-              disabled={!tabInfo}
-              permissionWarning={permissionWarning}
-              config={config}
-              matchedProfile={matchedProfile}
-              existingSavedCount={records.length}
-              onOpenSettings={() => openSettingsFrom('setup')}
-              onScan={() => tabInfo && void scanTab(tabInfo.id)}
-              onToggleHighlight={() => void handleToggleHighlight()}
-              onStartPicker={(mode) => void handleStartPicker(mode)}
-              onConfigChange={(c) => void handleConfigChange(c)}
-              onRequestHostAccess={() => void handleRequestHostAccess()}
-              onStart={() => void handleStart()}
-              onViewCompleted={records.length > 0 ? () => setViewOverride('completed') : undefined}
+            {activeView === 'setup' && (
+              <SetupView
+                siteProfile={siteProfileDisplay}
+                hostname={hostname}
+                summary={summary}
+                scanning={scanning}
+                isHighlighted={highlightEnabled}
+                disabled={!tabInfo}
+                permissionWarning={permissionWarning}
+                config={config}
+                matchedProfile={matchedProfile}
+                existingSavedCount={records.length}
+                onOpenSettings={() => openSettingsFrom('setup')}
+                onScan={() => tabInfo && void scanTab(tabInfo.id)}
+                onToggleHighlight={() => void handleToggleHighlight()}
+                onStartPicker={(mode) => void handleStartPicker(mode)}
+                onConfigChange={(c) => void handleConfigChange(c)}
+                onRequestHostAccess={() => void handleRequestHostAccess()}
+                onStart={() => void handleStart()}
+                onViewCompleted={records.length > 0 ? () => setViewOverride('completed') : undefined}
+                onOpenBugReport={() => void openBugReport()}
+              />
+            )}
+          </div>
+
+          {bugReportOpen && (
+            <BugReportView
+              initialUrl={bugReportInitialUrl}
+              recentErrors={bugReportErrors}
+              onBack={() => setBugReportOpen(false)}
             />
           )}
         </div>

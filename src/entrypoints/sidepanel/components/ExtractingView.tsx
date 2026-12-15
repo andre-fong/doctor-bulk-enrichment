@@ -62,6 +62,7 @@ interface ExtractingViewProps {
   onResume: () => void;
   onStop: () => void;
   onOpenSettings: () => void;
+  onOpenBugReport: () => void;
 }
 
 const STAGE_SIZE = DEFAULT_STAGE_SIZE;
@@ -105,6 +106,7 @@ export function ExtractingView({
   onResume,
   onStop,
   onOpenSettings,
+  onOpenBugReport,
 }: ExtractingViewProps) {
   const isBlocked = jobPhase === 'PAUSED_BLOCKED';
   const isPausedUser = jobPhase === 'PAUSED_USER';
@@ -530,6 +532,16 @@ export function ExtractingView({
                 <span>Stop &amp; finish</span>
               </button>
             </div>
+            <div className="flex justify-center">
+              <button
+                type="button"
+                data-testid="report-bug-link"
+                onClick={onOpenBugReport}
+                className="font-label text-label-sm text-on-warning-container/80 hover:text-on-warning-container hover:underline transition-colors cursor-pointer"
+              >
+                Report a bug
+              </button>
+            </div>
           </section>
         )}
 
@@ -575,6 +587,16 @@ export function ExtractingView({
               >
                 <Square className="w-[13px] h-[13px]" aria-hidden="true" />
                 <span>Stop &amp; finish</span>
+              </button>
+            </div>
+            <div className="flex justify-center">
+              <button
+                type="button"
+                data-testid="report-bug-link"
+                onClick={onOpenBugReport}
+                className="font-label text-label-sm text-accent-blue-ink/80 hover:text-accent-blue-ink hover:underline transition-colors cursor-pointer"
+              >
+                Report a bug
               </button>
             </div>
           </section>

@@ -25,6 +25,7 @@ interface CompletedViewProps {
   onExportCsv: () => void;
   onAddMore: () => void;
   onClear: () => void;
+  onOpenBugReport: () => void;
 }
 
 export function CompletedView({
@@ -37,6 +38,7 @@ export function CompletedView({
   onExportCsv,
   onAddMore,
   onClear,
+  onOpenBugReport,
 }: CompletedViewProps) {
   const [downloaded, setDownloaded] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
@@ -417,6 +419,17 @@ export function CompletedView({
             <Trash2 className="w-[16px] h-[16px]" aria-hidden="true" />
             <span>Clear</span>
           </motion.button>
+        </div>
+
+        <div className="flex justify-center pt-gutter-xs">
+          <button
+            type="button"
+            data-testid="report-bug-link"
+            onClick={onOpenBugReport}
+            className="font-label text-label-sm text-light-outline hover:text-light-primary hover:underline transition-colors cursor-pointer py-0.5"
+          >
+            Report a bug
+          </button>
         </div>
       </motion.footer>
 

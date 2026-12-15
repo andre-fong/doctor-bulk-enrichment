@@ -72,7 +72,9 @@ export type PanelToBgMessage =
   | { type: 'SAVE_PROFILE'; profile: SiteProfile }
   | { type: 'DELETE_PROFILE'; profileId: string }
   | { type: 'IMPORT_PROFILES'; profiles: SiteProfile[] }
-  | { type: 'UPDATE_CONFIG'; config: Partial<JobConfig> };
+  | { type: 'UPDATE_CONFIG'; config: Partial<JobConfig> }
+  | { type: 'GET_RECENT_ERRORS' }
+  | { type: 'RECORD_RUNTIME_ERROR'; entry: string };
 
 export type BgToContentMessage =
   | { type: 'PING' }
@@ -95,7 +97,8 @@ export type BgToContentMessage =
 
 export type ContentToBgMessage =
   | { type: 'PICKER_COMPLETED'; profile: SiteProfile }
-  | { type: 'PICKER_CANCELLED' };
+  | { type: 'PICKER_CANCELLED' }
+  | { type: 'RECORD_RUNTIME_ERROR'; entry: string };
 
 export type BgBroadcastMessage =
   | { type: 'JOB_STATE_UPDATED'; state: JobState }
