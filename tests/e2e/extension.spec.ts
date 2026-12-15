@@ -389,6 +389,74 @@ test('Accurate detected page total with All Pages, Stop from paused -> partial C
   }
 });
 
+test('Last-page transition does not flicker progress bar to 100% and Pause -> Stop exits in one click during navigation', async () => {
+  test.setTimeout(60000);
+  const { context, extensionId, cleanup } = await launchWithExtension();
+  try {
+    const { mockPage, panelPage } = await openMockAndPanel(
+      context,
+      extensionId,
+      `${baseUrl}/mock-cpso?pages=3&loadDelayMs=300&pageDelayMs=250`
+    );
+    await expect(mockPage.locator('#physicianTable tbody tr')).toHaveCount(2, { timeout: 10000 });
+    await panelPage.reload();
+    await expect(panelPage.getByTestId('detection-badge')).toContainText('2 doctors found', {
+      timeout: 10000,
+    });
+
+    await configureFastDelays(panelPage, 3);
+
+    // Observe all progressbar values while total extracted < 6
+    await panelPage.evaluate(() => {
+      const w = window as unknown as { __earlyProgressValues?: number[] };
+      w.__earlyProgressValues = [];
+      const record = () => {
+        const bar = document.querySelector('[role="progressbar"]');
+        const extracted = Number(document.querySelector('[data-testid="stat-extracted"]')?.textContent ?? '0');
+        const val = bar?.getAttribute('aria-valuenow');
+        if (typeof val === 'string' && val.length > 0 && extracted < 6) {
+          w.__earlyProgressValues!.push(Number(val));
+        }
+      };
+      const obs = new MutationObserver(record);
+      obs.observe(document.body, { childList: true, subtree: true, attributes: true });
+    });
+
+    await panelPage.getByTestId('start-btn').click();
+    await expect(panelPage.getByTestId('job-phase')).toContainText('COMPLETED', { timeout: 35000 });
+
+    const earlyValues = await panelPage.evaluate(() => {
+      return (window as unknown as { __earlyProgressValues?: number[] }).__earlyProgressValues ?? [];
+    });
+    expect(earlyValues.length).toBeGreaterThan(0);
+    expect(Math.max(...earlyValues)).toBeLessThan(100);
+
+    // Now test Pause -> single-click Stop & finish on a fresh run while detail extraction is mid-flight
+    await panelPage.getByTestId('clear-session-btn').click();
+    await panelPage.getByTestId('confirm-clear-btn').click();
+    await expect(panelPage.getByTestId('start-btn')).toBeVisible();
+
+    await panelPage.getByTestId('open-settings-btn').click();
+    await panelPage.getByTestId('min-delay-input').fill('350');
+    await panelPage.getByTestId('max-delay-input').fill('450');
+    await panelPage.getByTestId('save-settings-btn').click();
+    await panelPage.getByTestId('start-btn').click();
+
+    await expect(panelPage.getByTestId('stat-extracted')).not.toHaveText('0', { timeout: 15000 });
+    await panelPage.getByTestId('pause-btn').click();
+    await expect(panelPage.getByTestId('job-phase')).toContainText('PAUSED_USER');
+
+    // Wait briefly to ensure background loop does not overwrite PAUSED_USER, then click Stop once
+    await panelPage.waitForTimeout(450);
+    await expect(panelPage.getByTestId('job-phase')).toContainText('PAUSED_USER');
+    await panelPage.getByTestId('stop-btn').click();
+    await expect(panelPage.getByTestId('job-phase')).toContainText('STOPPED');
+    await expect(panelPage.getByTestId('export-csv-btn')).toBeVisible();
+  } finally {
+    await cleanup();
+  }
+});
+
 test('Tier 2 Visual Picker, Site Profile persistence, JSON export, and profile-driven extraction', async () => {
   const { context, extensionId, cleanup } = await launchWithExtension();
   try {

@@ -349,7 +349,29 @@ export default defineBackground(() => {
     }
 
     finishPendingItem(state, pending.fingerprint);
+    if (abortSignal) {
+      const latest = await loadJobState();
+      if (!isRunningPhase(latest.phase)) {
+        if (latest.phase !== 'IDLE') {
+          latest.stats = state.stats;
+          latest.processedItemKeys = state.processedItemKeys;
+          latest.currentPageCompletedCount = state.currentPageCompletedCount;
+          latest.pendingItem = null;
+          await updateAndBroadcastState(latest);
+        }
+        await broadcastRecords();
+        return;
+      }
+    }
     await broadcastRecords();
+  }
+
+  async function commitRunLoopState(state: JobState): Promise<boolean> {
+    if (abortSignal) return false;
+    const latest = await loadJobState();
+    if (!isRunningPhase(latest.phase)) return false;
+    await updateAndBroadcastState(state);
+    return true;
   }
 
   async function ensureReusableDetailTab(
@@ -388,7 +410,7 @@ export default defineBackground(() => {
     profile?: SiteProfile
   ): Promise<void> {
     state.phase = 'RUNNING_RETURN_TO_LIST';
-    await updateAndBroadcastState(state);
+    if (!(await commitRunLoopState(state))) return;
 
     const returnWaiter = prepareTabLoadWaiter(sourceTabId, {
       timeoutMs: 15000,
@@ -460,7 +482,7 @@ export default defineBackground(() => {
         if (state.sourceTabId === null) {
           state.phase = 'STOPPED';
           state.statusMessage = 'Source tab was closed or unavailable.';
-          await updateAndBroadcastState(state);
+          await commitRunLoopState(state);
           break;
         }
         const sourceTabId = state.sourceTabId;
@@ -470,11 +492,12 @@ export default defineBackground(() => {
 
         if (state.phase === 'RUNNING_SCAN_PAGE') {
           state.statusMessage = `Scanning page ${Math.max(1, state.currentPage)} for directory entries...`;
-          await updateAndBroadcastState(state);
+          if (!(await commitRunLoopState(state))) break;
 
           let scan: ScanItemsResult;
           try {
             await waitForTabComplete(state.sourceTabId, 10000);
+            if (abortSignal) break;
             scan = await sendToTab<ScanItemsResult>(state.sourceTabId, {
               type: 'SCAN_RESULT_ITEMS',
               profile,
@@ -483,15 +506,17 @@ export default defineBackground(() => {
           } catch (err) {
             state.phase = 'PAUSED_USER';
             state.statusMessage = `Unable to reach directory page: ${err instanceof Error ? err.message : 'content script error'}`;
-            await updateAndBroadcastState(state);
+            await commitRunLoopState(state);
             break;
           }
+
+          if (abortSignal) break;
 
           if (scan.blockDetected) {
             state.phase = 'PAUSED_BLOCKED';
             state.pauseReason = scan.blockDetected;
             state.statusMessage = scan.blockDetected.message;
-            await updateAndBroadcastState(state);
+            await commitRunLoopState(state);
             break;
           }
 
@@ -507,7 +532,7 @@ export default defineBackground(() => {
                 await returnSourceTabToList(state, sourceTabId, curTab.url, profile);
                 state.restoreAttempts = 1;
                 state.phase = 'RUNNING_SCAN_PAGE';
-                await updateAndBroadcastState(state);
+                if (!(await commitRunLoopState(state))) break;
                 continue;
               }
             }
@@ -518,7 +543,7 @@ export default defineBackground(() => {
                 ? `Completed. Extracted ${state.stats.extracted} records.`
                 : 'No directory items detected on this page.';
             await closeReusableDetailTab(state);
-            await updateAndBroadcastState(state);
+            await commitRunLoopState(state);
             break;
           }
 
@@ -564,7 +589,7 @@ export default defineBackground(() => {
               scannedActivePage !== null
                 ? `Site returned to page ${scannedActivePage}; restoring page ${displayTarget}...`
                 : `Restoring page ${displayTarget}...`;
-            await updateAndBroadcastState(state);
+            if (!(await commitRunLoopState(state))) break;
             continue;
           }
 
@@ -625,7 +650,7 @@ export default defineBackground(() => {
             state.remainingOnPageBeforeClick = 0;
             state.phase = 'RUNNING_ADVANCE_PAGE';
             state.statusMessage = `Page ${state.currentPage} finished. Checking pagination...`;
-            await updateAndBroadcastState(state);
+            if (!(await commitRunLoopState(state))) break;
             continue;
           }
 
@@ -633,7 +658,7 @@ export default defineBackground(() => {
           state.pendingItem = nextItem;
           state.phase = 'RUNNING_EXTRACT_ITEM';
           state.statusMessage = `Page ${state.currentPage}: preparing item ${nextItem.indexOnPage + 1} of ${scan.items.length}...`;
-          await updateAndBroadcastState(state);
+          if (!(await commitRunLoopState(state))) break;
           continue;
         }
 
@@ -641,7 +666,7 @@ export default defineBackground(() => {
           const item = state.pendingItem;
           if (!item) {
             state.phase = 'RUNNING_SCAN_PAGE';
-            await updateAndBroadcastState(state);
+            if (!(await commitRunLoopState(state))) break;
             continue;
           }
 
@@ -658,7 +683,7 @@ export default defineBackground(() => {
 
           state.phase = 'RUNNING_WAIT_DETAIL';
           state.statusMessage = `Page ${state.currentPage}: extracting ${item.summaryData.Name || `item ${item.indexOnPage + 1}`}...`;
-          await updateAndBroadcastState(state);
+          if (!(await commitRunLoopState(state))) break;
 
           // Pattern 1: Standard <a href> -> single reusable background tab
           if (item.triggerKind === 'background-tab' && item.profileUrl) {
@@ -667,6 +692,7 @@ export default defineBackground(() => {
                 state,
                 item.profileUrl
               );
+              if (abortSignal) break;
               await saveJobState(state);
               await waiter.wait();
 
@@ -688,15 +714,16 @@ export default defineBackground(() => {
                 state.phase = 'PAUSED_BLOCKED';
                 state.pauseReason = detail.blockDetected;
                 state.statusMessage = detail.blockDetected.message;
-                await updateAndBroadcastState(state);
+                await commitRunLoopState(state);
                 break;
               }
 
               await saveExtractedOrSkip(state, detail);
               state.phase = 'RUNNING_SCAN_PAGE';
-              await updateAndBroadcastState(state);
+              if (!(await commitRunLoopState(state))) break;
               continue;
             } catch (err) {
+              if (abortSignal) break;
               await addSkippedItem({
                 id: `skip_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
                 timestamp: new Date().toISOString(),
@@ -710,7 +737,7 @@ export default defineBackground(() => {
               finishPendingItem(state, item.fingerprint);
               state.phase = 'RUNNING_SCAN_PAGE';
               await broadcastRecords();
-              await updateAndBroadcastState(state);
+              if (!(await commitRunLoopState(state))) break;
               continue;
             }
           }
@@ -761,10 +788,11 @@ export default defineBackground(() => {
               state.phase = 'PAUSED_BLOCKED';
               state.pauseReason = clickRes.detail.blockDetected;
               state.statusMessage = clickRes.detail.blockDetected.message;
-              await updateAndBroadcastState(state);
+              await commitRunLoopState(state);
               break;
             }
             await saveExtractedOrSkip(state, clickRes.detail);
+            if (abortSignal) break;
             if (clickRes.outcome === 'spa_extracted') {
               if (clickRes.returnedToList === false) {
                 await returnSourceTabToList(
@@ -779,7 +807,7 @@ export default defineBackground(() => {
               }
             }
             state.phase = 'RUNNING_SCAN_PAGE';
-            await updateAndBroadcastState(state);
+            if (!(await commitRunLoopState(state))) break;
             continue;
           }
 
@@ -834,13 +862,14 @@ export default defineBackground(() => {
               state.phase = 'PAUSED_BLOCKED';
               state.pauseReason = detail.blockDetected;
               state.statusMessage = detail.blockDetected.message;
-              await updateAndBroadcastState(state);
+              await commitRunLoopState(state);
               break;
             }
             await saveExtractedOrSkip(state, detail);
+            if (abortSignal) break;
             await returnSourceTabToList(state, sourceTabId, detail.url, profile);
             state.phase = 'RUNNING_SCAN_PAGE';
-            await updateAndBroadcastState(state);
+            if (!(await commitRunLoopState(state))) break;
             continue;
           }
 
@@ -848,9 +877,11 @@ export default defineBackground(() => {
           spawnedCaptureSourceTabId = null;
 
           if (clickRes.outcome === 'no_inpage_change' && spawnedNewTabId !== null) {
+            if (abortSignal) break;
             state.spawnedTabId = spawnedNewTabId;
             await saveJobState(state);
             await waitForSpawnedTabReady(spawnedNewTabId, 15000);
+            if (abortSignal) break;
 
             const spawnedProfile = await getMatchedProfileForTab(spawnedNewTabId);
             const detail = await sendToTab<ExtractedDetailPayload>(spawnedNewTabId, {
@@ -862,7 +893,7 @@ export default defineBackground(() => {
               state.phase = 'PAUSED_BLOCKED';
               state.pauseReason = detail.blockDetected;
               state.statusMessage = detail.blockDetected.message;
-              await updateAndBroadcastState(state);
+              await commitRunLoopState(state);
               break;
             }
 
@@ -879,20 +910,21 @@ export default defineBackground(() => {
               // ignore
             }
             state.phase = 'RUNNING_SCAN_PAGE';
-            await updateAndBroadcastState(state);
+            if (!(await commitRunLoopState(state))) break;
             continue;
           }
 
           // Fallback: save summary row if valid Name exists, else record skip
           await saveExtractedOrSkip(state, undefined);
           state.phase = 'RUNNING_SCAN_PAGE';
-          await updateAndBroadcastState(state);
+          if (!(await commitRunLoopState(state))) break;
           continue;
         }
 
         if (state.phase === 'RUNNING_WAIT_DETAIL' || state.phase === 'RUNNING_RETURN_TO_LIST') {
           // Recovery path if service worker woke up after a postback reload on sourceTabId
           await waitForTabComplete(state.sourceTabId, 10000);
+          if (abortSignal) break;
           if (state.phase === 'RUNNING_WAIT_DETAIL' && state.pendingItem) {
             const detail = await sendToTab<ExtractedDetailPayload>(state.sourceTabId, {
               type: 'EXTRACT_DETAIL_PAGE',
@@ -902,17 +934,18 @@ export default defineBackground(() => {
               state.phase = 'PAUSED_BLOCKED';
               state.pauseReason = detail.blockDetected;
               state.statusMessage = detail.blockDetected.message;
-              await updateAndBroadcastState(state);
+              await commitRunLoopState(state);
               break;
             }
             await saveExtractedOrSkip(state, detail);
+            if (abortSignal) break;
             await returnSourceTabToList(state, state.sourceTabId, detail.url, profile);
           } else {
             state.needsPageRestore = true;
             state.restoreAttempts = 0;
           }
           state.phase = 'RUNNING_SCAN_PAGE';
-          await updateAndBroadcastState(state);
+          if (!(await commitRunLoopState(state))) break;
           continue;
         }
 
@@ -929,7 +962,7 @@ export default defineBackground(() => {
           state.phase = 'RUNNING_WAIT_RESTORE_PAGE';
           const displayTarget = state.targetUiPageNumber ?? state.currentPage;
           state.statusMessage = `Restoring page ${displayTarget} (attempt ${state.restoreAttempts})...`;
-          await updateAndBroadcastState(state);
+          if (!(await commitRunLoopState(state))) break;
 
           const tabBeforeRestore = await browser.tabs.get(sourceTabId).catch(() => null);
           const restoreWaiter = prepareTabLoadWaiter(sourceTabId, {
@@ -961,14 +994,14 @@ export default defineBackground(() => {
             state = await loadJobState();
             if (abortSignal || !isRunningPhase(state.phase)) break;
             state.phase = 'RUNNING_SCAN_PAGE';
-            await updateAndBroadcastState(state);
+            if (!(await commitRunLoopState(state))) break;
             continue;
           }
           restoreWaiter.cancel();
 
           if (navRes.outcome === 'advanced') {
             state.phase = 'RUNNING_SCAN_PAGE';
-            await updateAndBroadcastState(state);
+            if (!(await commitRunLoopState(state))) break;
             continue;
           }
 
@@ -976,14 +1009,14 @@ export default defineBackground(() => {
             state.needsPageRestore = false;
             state.restoreAttempts = 0;
             state.phase = 'RUNNING_SCAN_PAGE';
-            await updateAndBroadcastState(state);
+            if (!(await commitRunLoopState(state))) break;
             continue;
           }
 
           // no_change or error: brief pause and re-scan so slow async results or a retry can succeed
           await new Promise((r) => setTimeout(r, 400));
           state.phase = 'RUNNING_SCAN_PAGE';
-          await updateAndBroadcastState(state);
+          if (!(await commitRunLoopState(state))) break;
           continue;
         }
 
@@ -991,7 +1024,7 @@ export default defineBackground(() => {
           // Recovery if SW slept while a postback page restoration reloaded
           await waitForTabComplete(state.sourceTabId, 12000);
           state.phase = 'RUNNING_SCAN_PAGE';
-          await updateAndBroadcastState(state);
+          if (!(await commitRunLoopState(state))) break;
           continue;
         }
 
@@ -1004,7 +1037,7 @@ export default defineBackground(() => {
             state.phase = 'COMPLETED';
             state.statusMessage = `Completed ${state.currentPage} page(s). Extracted ${state.stats.extracted} records.`;
             await closeReusableDetailTab(state);
-            await updateAndBroadcastState(state);
+            await commitRunLoopState(state);
             break;
           }
 
@@ -1018,7 +1051,7 @@ export default defineBackground(() => {
 
           state.phase = 'RUNNING_WAIT_NEXT_PAGE';
           state.statusMessage = `Advancing from page ${state.currentPage} to page ${state.currentPage + 1}...`;
-          await updateAndBroadcastState(state);
+          if (!(await commitRunLoopState(state))) break;
 
           const tabBeforeNext = await browser.tabs.get(sourceTabId).catch(() => null);
           const nextPageWaiter = prepareTabLoadWaiter(sourceTabId, {
@@ -1060,7 +1093,7 @@ export default defineBackground(() => {
             state.targetPageFingerprint = '';
             state.targetUiPageNumber = null;
             state.phase = 'RUNNING_SCAN_PAGE';
-            await updateAndBroadcastState(state);
+            if (!(await commitRunLoopState(state))) break;
             continue;
           }
           nextPageWaiter.cancel();
@@ -1078,7 +1111,7 @@ export default defineBackground(() => {
             state.targetPageFingerprint = '';
             state.targetUiPageNumber = null;
             state.phase = 'RUNNING_SCAN_PAGE';
-            await updateAndBroadcastState(state);
+            if (!(await commitRunLoopState(state))) break;
             continue;
           }
 
@@ -1092,13 +1125,14 @@ export default defineBackground(() => {
               ? `Completed on page ${state.currentPage} (no further pages).`
               : `Completed on page ${state.currentPage} (page results unchanged).`;
           await closeReusableDetailTab(state);
-          await updateAndBroadcastState(state);
+          await commitRunLoopState(state);
           break;
         }
 
         if (state.phase === 'RUNNING_WAIT_NEXT_PAGE') {
           // Recovery if SW slept while postback pagination reloaded
           await waitForTabComplete(state.sourceTabId, 12000);
+          if (abortSignal) break;
           state.completedPagesItemTotal += state.currentPageItemCount;
           state.currentPage += 1;
           state.currentPageCompletedCount = 0;
@@ -1109,7 +1143,7 @@ export default defineBackground(() => {
           state.targetPageFingerprint = '';
           state.targetUiPageNumber = null;
           state.phase = 'RUNNING_SCAN_PAGE';
-          await updateAndBroadcastState(state);
+          if (!(await commitRunLoopState(state))) break;
           continue;
         }
       }
@@ -1313,6 +1347,12 @@ export default defineBackground(() => {
 
       case 'RESUME_JOB':
         return (async () => {
+          abortSignal = true;
+          let guard = 0;
+          while (runnerActive && guard < 20) {
+            await new Promise((r) => setTimeout(r, 50));
+            guard++;
+          }
           const state = await loadJobState();
           if (state.phase === 'PAUSED_USER' || state.phase === 'PAUSED_BLOCKED') {
             if (state.detailTabId !== null && state.pauseReason?.kind) {

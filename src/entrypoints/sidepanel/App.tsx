@@ -550,8 +550,19 @@ export default function App() {
       (!state.currentPageHasNext && state.currentPageItemCount > 0);
 
     if (isFinalKnownPage) {
-      const totalItemsTarget = Math.max(1, state.completedPagesItemTotal + pageTotalCount);
-      return Math.min(100, Math.round((processedInRun / totalItemsTarget) * 100));
+      if (state.currentPageItemCount > 0) {
+        const totalItemsTarget = Math.max(1, state.completedPagesItemTotal + pageTotalCount);
+        return Math.min(100, Math.round((processedInRun / totalItemsTarget) * 100));
+      }
+      // Last page has not finished scanning its item count yet: hold smooth estimate so bar doesn't flicker to 100%
+      const fallbackPerPage = Math.max(1, state.baselineItemsPerPage ?? 1);
+      const estimatedTotal =
+        state.detectedTotalItems !== null &&
+        detectedPages !== null &&
+        userCap >= detectedPages
+          ? Math.max(processedInRun + 1, state.detectedTotalItems)
+          : Math.max(processedInRun + 1, state.completedPagesItemTotal + fallbackPerPage);
+      return Math.min(99, Math.round((processedInRun / estimatedTotal) * 100));
     }
 
     if (
