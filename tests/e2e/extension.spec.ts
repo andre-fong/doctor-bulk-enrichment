@@ -672,3 +672,33 @@ test('Mock 8: CPSBC-style Material Icons stripped + referer-gated detail page fa
     await cleanup();
   }
 });
+
+test('Start button disables rainbow hover and click feedback when no valid list is detected', async () => {
+  const { context, extensionId, cleanup } = await launchWithExtension();
+  try {
+    const { panelPage } = await openMockAndPanel(
+      context,
+      extensionId,
+      `${baseUrl}/not-a-directory`
+    );
+    await expect(panelPage.getByTestId('detection-badge')).toContainText(
+      'No doctors detected on page'
+    );
+
+    const startBtn = panelPage.getByTestId('start-btn');
+    await expect(startBtn).toBeDisabled();
+
+    const ring = panelPage.locator('.rainbow-border-ring');
+    await expect(ring).toHaveAttribute('data-disabled', 'true');
+    await expect(panelPage.locator('.rainbow-spinner')).toHaveCount(0);
+
+    await startBtn.hover({ force: true });
+    await expect(ring).toHaveAttribute('data-hovered', 'false');
+    const beforeOpacity = await ring.evaluate((el) => getComputedStyle(el, '::before').opacity);
+    expect(Number(beforeOpacity)).toBe(0);
+    const cursor = await startBtn.evaluate((el) => getComputedStyle(el).cursor);
+    expect(cursor).toBe('not-allowed');
+  } finally {
+    await cleanup();
+  }
+});

@@ -79,9 +79,9 @@ body,
   pointer-events: none;
 }
 
-.rainbow-border-ring:hover::before,
-.rainbow-border-ring:focus-within::before,
-.rainbow-border-ring[data-hovered="true"]::before {
+.rainbow-border-ring:not([data-disabled="true"]):hover::before,
+.rainbow-border-ring:not([data-disabled="true"]):focus-within::before,
+.rainbow-border-ring:not([data-disabled="true"])[data-hovered="true"]::before {
   opacity: 0.5;
   transform: scale(1.01);
 }
@@ -109,9 +109,9 @@ body,
   pointer-events: none;
 }
 
-.rainbow-border-ring:hover .rainbow-spinner,
-.rainbow-border-ring:focus-within .rainbow-spinner,
-.rainbow-border-ring[data-hovered="true"] .rainbow-spinner {
+.rainbow-border-ring:not([data-disabled="true"]):hover .rainbow-spinner,
+.rainbow-border-ring:not([data-disabled="true"]):focus-within .rainbow-spinner,
+.rainbow-border-ring:not([data-disabled="true"])[data-hovered="true"] .rainbow-spinner {
   opacity: 1;
 }
 

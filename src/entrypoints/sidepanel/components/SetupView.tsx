@@ -409,23 +409,30 @@ export function SetupView({
           layoutId="extractor-core-blob"
           transition={SPRING_TRANSITION}
           style={{ borderRadius: 9999 }}
+          data-disabled={canStart ? 'false' : 'true'}
           data-hovered={isStartHovered && canStart ? 'true' : 'false'}
-          onMouseEnter={() => setIsStartHovered(true)}
+          onMouseEnter={() => canStart && setIsStartHovered(true)}
           onMouseLeave={() => setIsStartHovered(false)}
-          className="rainbow-border-ring w-full shadow-[0_12px_26px_-10px_rgba(7,100,83,0.48)]"
+          className={`rainbow-border-ring w-full ${
+            canStart ? 'shadow-[0_12px_26px_-10px_rgba(7,100,83,0.48)]' : 'shadow-none'
+          }`}
         >
-          <div className="relative w-full overflow-hidden rounded-full p-[3px] bg-light-primary">
+          <div
+            className={`relative w-full overflow-hidden rounded-full p-[3px] ${
+              canStart ? 'bg-light-primary' : 'bg-light-primary/50'
+            }`}
+          >
             {/* Rotating AI-style rainbow outline revealed on hover / focus */}
-            <span className="rainbow-spinner" aria-hidden="true" />
+            {canStart && <span className="rainbow-spinner" aria-hidden="true" />}
 
             <motion.button
               id="btn-start"
               data-testid="start-btn"
               type="button"
               disabled={!canStart}
-              whileTap={{ scale: 0.985 }}
+              whileTap={canStart ? { scale: 0.985 } : undefined}
               onClick={onStart}
-              className="relative z-10 w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-xl py-[11px] rounded-full bg-gradient-to-r from-[#065A4B] via-[#076453] to-[#0B7763] text-light-on-primary font-label text-label-lg hover:from-[#076453] hover:via-[#0A7763] hover:to-[#0F8871] disabled:opacity-50 transition-colors duration-200 focus-visible:outline-none cursor-pointer"
+              className="relative z-10 w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-xl py-[11px] rounded-full bg-gradient-to-r from-[#065A4B] via-[#076453] to-[#0B7763] text-light-on-primary font-label text-label-lg enabled:hover:from-[#076453] enabled:hover:via-[#0A7763] enabled:hover:to-[#0F8871] disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-200 focus-visible:outline-none cursor-pointer"
             >
               <Play className="w-[18px] h-[18px] fill-current" aria-hidden="true" />
               <span>Start</span>
