@@ -2,7 +2,7 @@
   "name": "medical-directory-extractor",
   "version": "1.0.0",
   "private": true,
-  "description": "Cross-browser (Chrome & Firefox) medical directory extraction extension (Proposal 1A)",
+  "description": "Export doctor listings from medical directory search results to CSV, with multi-page support and multilingual field mapping.",
   "type": "module",
   "scripts": {
     "dev": "wxt",

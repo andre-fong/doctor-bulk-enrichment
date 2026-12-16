@@ -3,6 +3,9 @@ import { ArrowLeft, Check, ExternalLink, Loader2, Send } from 'lucide-react';
 import { motion } from 'motion/react';
 import { browser } from 'wxt/browser';
 import {
+  BUG_REPORT_CONSENT_DENIED_MESSAGE,
+  ensureBugReportConsent,
+  isFirefoxExtensionPage,
   submitBugReport,
   validateBugReportInput,
   type BugReportValidationErrors,
@@ -51,12 +54,27 @@ export function BugReportView({ initialUrl, recentErrors, onBack }: BugReportVie
 
     setFieldErrors({});
     setSubmitError(null);
+
+    // Firefox: request optional data collection consent. This call must happen
+    // before any await so it still counts as part of the user's click.
+    const consentPromise = ensureBugReportConsent(
+      (browser as unknown as { permissions?: Parameters<typeof ensureBugReportConsent>[0] })
+        .permissions,
+      isFirefoxExtensionPage()
+    );
+
     setSubmitting(true);
 
     const controller = new AbortController();
     abortRef.current = controller;
 
     try {
+      const consented = await consentPromise;
+      if (!consented) {
+        if (mountedRef.current) setSubmitError(BUG_REPORT_CONSENT_DENIED_MESSAGE);
+        return;
+      }
+
       const result = await submitBugReport(
         {
           url: url.trim(),

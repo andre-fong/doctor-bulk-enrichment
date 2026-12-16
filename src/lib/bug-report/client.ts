@@ -26,6 +26,44 @@ export interface BugReportResult {
 }
 
 /**
+ * Firefox data collection categories a bug report transmits. Must match the
+ * `data_collection_permissions.optional` list in wxt.config.ts.
+ */
+export const BUG_REPORT_DATA_COLLECTION = ['technicalAndInteraction', 'browsingActivity'];
+
+export const BUG_REPORT_CONSENT_DENIED_MESSAGE =
+  'Sending a report needs your permission to share the page URL and basic diagnostic info. Please allow it to submit.';
+
+interface DataCollectionPermissionsApi {
+  request: (permissions: { data_collection: string[] }) => Promise<boolean>;
+}
+
+/**
+ * True when running on a Firefox extension page (moz-extension://).
+ */
+export function isFirefoxExtensionPage(protocol: string | undefined = globalThis.location?.protocol): boolean {
+  return protocol === 'moz-extension:';
+}
+
+/**
+ * Asks Firefox for the optional data collection consent declared in the manifest.
+ * Must be called synchronously from a user gesture (before any `await`), since
+ * Firefox only shows the prompt during user activation. No-op on Chrome.
+ */
+export async function ensureBugReportConsent(
+  permissions: DataCollectionPermissionsApi | undefined,
+  isFirefox: boolean
+): Promise<boolean> {
+  if (!isFirefox) return true;
+  if (!permissions || typeof permissions.request !== 'function') return false;
+  try {
+    return await permissions.request({ data_collection: [...BUG_REPORT_DATA_COLLECTION] });
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Checks whether a string parses as a valid http:// or https:// URL.
  */
 export function isHttpUrl(value: string): boolean {

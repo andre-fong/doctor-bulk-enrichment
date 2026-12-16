@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { chromium, expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { BUG_REPORT_ENDPOINT } from '../../src/lib/config/bug-report';
 import { startMockServer } from '../mock-server/server';
 
 const EXTENSION_PATH = path.resolve(process.cwd(), '.output/chrome-mv3');
@@ -716,7 +717,7 @@ test('Bug report UI validates, attaches telemetry/errors, includes honeypot, and
     });
 
     const captured: { payload: Record<string, unknown> | null } = { payload: null };
-    await panelPage.route('https://your-vercel-app.vercel.app/api/report-bug', async (route) => {
+    await panelPage.route(BUG_REPORT_ENDPOINT, async (route) => {
       captured.payload = JSON.parse(route.request().postData() || '{}') as Record<string, unknown>;
       await route.fulfill({
         status: 201,
@@ -801,7 +802,7 @@ test('Bug report UI surfaces 429 rate-limit message while preserving user input'
   const { context, extensionId, cleanup } = await launchWithExtension();
   try {
     const { panelPage } = await openMockAndPanel(context, extensionId, `${baseUrl}/mock-table`);
-    await panelPage.route('https://your-vercel-app.vercel.app/api/report-bug', async (route) => {
+    await panelPage.route(BUG_REPORT_ENDPOINT, async (route) => {
       await route.fulfill({
         status: 429,
         headers: {

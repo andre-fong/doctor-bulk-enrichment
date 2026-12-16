@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  BUG_REPORT_DATA_COLLECTION,
+  ensureBugReportConsent,
+  isFirefoxExtensionPage,
   isHttpUrl,
   isSafeGithubIssueUrl,
   submitBugReport,
@@ -145,6 +148,35 @@ describe('bug-report client helpers', () => {
     const abortErr = new DOMException('Aborted', 'AbortError');
     fetchMock.mockRejectedValueOnce(abortErr);
     await expect(submitBugReport(makePayload())).rejects.toBe(abortErr);
+  });
+
+  it('requests optional Firefox data collection consent only on moz-extension pages', async () => {
+    expect(isFirefoxExtensionPage('moz-extension:')).toBe(true);
+    expect(isFirefoxExtensionPage('chrome-extension:')).toBe(false);
+    expect(isFirefoxExtensionPage('https:')).toBe(false);
+    expect(isFirefoxExtensionPage(undefined)).toBe(false);
+
+    const requestMock = vi.fn().mockResolvedValue(true);
+    const permissions = { request: requestMock };
+
+    // Non-Firefox skips prompt completely
+    await expect(ensureBugReportConsent(permissions, false)).resolves.toBe(true);
+    expect(requestMock).not.toHaveBeenCalled();
+
+    // Firefox grants consent
+    await expect(ensureBugReportConsent(permissions, true)).resolves.toBe(true);
+    expect(requestMock).toHaveBeenCalledWith({
+      data_collection: BUG_REPORT_DATA_COLLECTION,
+    });
+
+    // Firefox denies consent
+    requestMock.mockResolvedValueOnce(false);
+    await expect(ensureBugReportConsent(permissions, true)).resolves.toBe(false);
+
+    // Missing API or thrown error returns false safely
+    await expect(ensureBugReportConsent(undefined, true)).resolves.toBe(false);
+    requestMock.mockRejectedValueOnce(new Error('Not in user gesture'));
+    await expect(ensureBugReportConsent(permissions, true)).resolves.toBe(false);
   });
 });
 

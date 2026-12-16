@@ -1,14 +1,16 @@
-# Medical Directory Extractor (Proposal 1A)
+# Medical Directory Extractor
 
-A generalized, cross-browser (**Chrome & Firefox Manifest V3**) extension that runs on any medical registry or hospital directory search results page after the user manually runs a search, automates visiting each profile to extract full structured details across **12 target regions / 8 languages**, paginates up to a user-specified page limit, and exports an RFC 4180 UTF-8 (with BOM) `.csv` file ready for Phase 2 bulk enrichment.
+A generalized, cross-browser (**Chrome & Firefox Manifest V3**) extension that runs on medical registry or hospital directory search results pages after the user manually runs a search, visits each profile to extract structured details across **12 target regions / 8 languages**, paginates up to a user-specified page limit, and exports an RFC 4180 UTF-8 (with BOM) `.csv` file.
+
+**Privacy Policy:** See [PRIVACY.md](PRIVACY.md).
 
 ---
 
 ## Scope
 
-- **In Scope (Proposal 1A):** Search-result detection, detail-view automation, multi-page pagination, multilingual field mapping, deduplication, and `.csv` export.
-- **Out of Scope:** Proposal 1B (table-only scraper), Proposal 1C (gov't API scraper), Proposals 2A/3A (bulk email waterfall, LinkedIn SERP enrichment, AI inference).
-- **User Responsibility:** Manually navigate to the target directory, apply active-physician filters, and run the search before clicking **Start Extraction**.
+- **Capabilities:** Search-result detection, detail-view navigation and extraction, multi-page pagination, multilingual field mapping, deduplication, and local `.csv` export.
+- **Local Processing:** All directory extraction and CSV generation happen locally in your browser; no extracted records are transmitted off-device.
+- **User Responsibility:** Manually navigate to the target directory, apply active-physician filters, run the search before clicking **Start**, and ensure your use complies with the target site's terms of service and applicable privacy laws.
 
 ---
 
@@ -38,7 +40,7 @@ A generalized, cross-browser (**Chrome & Firefox Manifest V3**) extension that r
 ```bash
 npm install
 npm run typecheck      # WXT prepare + TypeScript check
-npm run test:unit      # Vitest unit tests (7 suites)
+npm run test:unit      # Vitest unit tests (10 suites)
 npm run build          # Production Chrome MV3 bundle -> .output/chrome-mv3
 npm run build:firefox  # Production Firefox MV3 bundle -> .output/firefox-mv3
 npm run zip            # Production Chrome MV3 zip -> .output/*.zip
@@ -80,14 +82,14 @@ npm run test:e2e       # Playwright Chrome MV3 E2E suite across all mock directo
 
 ## Using the Tier 2 Visual Picker & Site Profiles
 
-1. Click **Teach / Pick List** in the **Page Detection** card if auto-detection misses a custom layout.
+1. Click **Select Doctor List** in the **1. Choose what to collect** section if auto-detection misses a custom layout.
 2. Follow the floating on-page wizard:
    - Click the 1st and 2nd doctor items to generalize a CSS selector (all matching items highlight live).
    - Click the clickable name/profile trigger inside an item (or choose **Auto-detect inside item**).
    - Click the **Next** pagination button (or **Skip** for single-page results).
    - Pick the detail opening mode and click **Save Profile**.
-3. On any profile detail page, click **Pick Detail Fields** to override the detail container or individual target fields.
-4. Manage, edit, import, or export profiles as JSON under the **Site Profiles** tab.
+3. On any profile detail page, click **Select Profile Fields** to override the detail container or individual target fields.
+4. Manage, edit, import, or export profiles as JSON under **Settings → Site Profiles**.
 
 ---
 
@@ -102,3 +104,21 @@ Configure these environment variables in your Vercel project settings:
 - `ALLOWED_ORIGINS` (optional) — Comma-separated list of allowed CORS origins (defaults to `chrome-extension://*` and `moz-extension://*`).
 
 After deploying to Vercel, update `BUG_REPORT_ENDPOINT` in [src/lib/config/bug-report.ts](src/lib/config/bug-report.ts) and rebuild the extension (`npm run build` / `npm run build:firefox`).
+
+---
+
+## Building from Source (Store Reviewers)
+
+For Mozilla Add-ons (AMO) source review and reproducible builds:
+
+- **Environment:** Node.js `22.20.0` (LTS) and `npm`
+- **Install & Build (Firefox MV3):**
+  ```bash
+  npm ci
+  npm run zip:firefox
+  ```
+- **Outputs:**
+  - Unpacked Firefox MV3 extension: `.output/firefox-mv3/`
+  - Packaged Firefox MV3 zip: `.output/medical-directory-extractor-<version>-firefox.zip`
+  - Packaged Chrome MV3 zip (via `npm run zip`): `.output/medical-directory-extractor-<version>-chrome.zip`
+- **Excluded Server Files:** `api/` and `vercel.json` belong solely to the standalone Vercel bug-report endpoint and are excluded from extension builds and zip archives in [wxt.config.ts](wxt.config.ts).

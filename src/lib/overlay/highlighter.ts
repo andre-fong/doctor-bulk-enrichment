@@ -99,7 +99,7 @@ export class OverlayHighlighter {
 
   private redraw(): void {
     if (!this.layer) return;
-    this.layer.innerHTML = '';
+    this.layer.replaceChildren();
 
     this.currentItems.forEach((el, idx) => {
       if (!el.isConnected) return;

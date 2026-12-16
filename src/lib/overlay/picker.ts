@@ -11,6 +11,27 @@ import { OverlayHighlighter } from './highlighter';
 
 const PICKER_HOST_ID = 'mde-picker-host';
 
+function appendMetaRow(
+  parent: HTMLElement,
+  label: string,
+  value: string,
+  asCode = false
+): void {
+  const row = document.createElement('div');
+  const strong = document.createElement('strong');
+  strong.textContent = label;
+  row.appendChild(strong);
+  row.appendChild(document.createTextNode(' '));
+  if (asCode) {
+    const code = document.createElement('code');
+    code.textContent = value;
+    row.appendChild(code);
+  } else {
+    row.appendChild(document.createTextNode(value));
+  }
+  parent.appendChild(row);
+}
+
 type ListStep = 'pick-item-1' | 'pick-item-2' | 'pick-trigger' | 'pick-next' | 'confirm';
 
 export interface PickerCallbacks {
@@ -316,11 +337,13 @@ export class VisualElementPicker {
   private renderPanel(): void {
     if (!this.panelEl) return;
     const panel = this.panelEl;
-    panel.innerHTML = '';
+    panel.replaceChildren();
 
     const title = document.createElement('div');
     title.className = 'mde-title';
-    title.innerHTML = `<span>${this.mode === 'list' ? 'Teach List Selectors' : 'Teach Detail Fields'}</span>`;
+    const titleSpan = document.createElement('span');
+    titleSpan.textContent = this.mode === 'list' ? 'Teach List Selectors' : 'Teach Detail Fields';
+    title.appendChild(titleSpan);
     const closeBtn = document.createElement('button');
     closeBtn.className = 'mde-btn mde-btn-ghost';
     closeBtn.textContent = 'Cancel';
@@ -353,11 +376,13 @@ export class VisualElementPicker {
     if (this.itemSelector) {
       const meta = document.createElement('div');
       meta.className = 'mde-meta';
-      meta.innerHTML = `
-        <div><strong>Items (${matchCount}):</strong> <code>${this.itemSelector}</code></div>
-        ${this.triggerSelector ? `<div><strong>Trigger:</strong> <code>${this.triggerSelector}</code></div>` : ''}
-        ${this.nextSelector ? `<div><strong>Next:</strong> <code>${this.nextSelector}</code></div>` : ''}
-      `;
+      appendMetaRow(meta, `Items (${matchCount}):`, this.itemSelector, true);
+      if (this.triggerSelector) {
+        appendMetaRow(meta, 'Trigger:', this.triggerSelector, true);
+      }
+      if (this.nextSelector) {
+        appendMetaRow(meta, 'Next:', this.nextSelector, true);
+      }
       panel.appendChild(meta);
     }
 
@@ -481,9 +506,14 @@ export class VisualElementPicker {
 
     const meta = document.createElement('div');
     meta.className = 'mde-meta';
-    meta.innerHTML = currentSel
-      ? `<div><strong>Selector:</strong> <code>${currentSel}</code></div><div><strong>Preview:</strong> ${sampleVal || '(empty)'}</div>`
-      : '<div>No selector picked yet for this field.</div>';
+    if (currentSel) {
+      appendMetaRow(meta, 'Selector:', currentSel, true);
+      appendMetaRow(meta, 'Preview:', sampleVal || '(empty)', false);
+    } else {
+      const emptyRow = document.createElement('div');
+      emptyRow.textContent = 'No selector picked yet for this field.';
+      meta.appendChild(emptyRow);
+    }
     panel.appendChild(meta);
 
     const actions = document.createElement('div');
